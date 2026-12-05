@@ -350,3 +350,54 @@ def test_permit_echo_retry_is_error_exits_1_before_retry():
     assert "Traceback" not in combined
     assert "upstream tool failed" in combined
     assert len(invokes) == 1
+
+
+def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough():
+    # A local quickstart gateway issues the permit, then answers the invoke
+    # with 404 because it does not expose partner.echo.
+    routes = {
+        "/v1/permits": (200, {"permit_id": "permit-test-1"}),
+        "/mcp/tools/": (404, {"error": "Tool not found"}),
+    }
+    with ScriptServer(routes) as server:
+        proc = _run_permit_script(
+            {
+                "AMW_API_KEY": "test-key",
+                "AMW_WALLET_ID": "w-demo",
+                "AMW_BASE_URL": server.base_url,
+            }
+        )
+        invokes = [c for c in server.calls if c[0].startswith("/mcp/tools/")]
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stdout + proc.stderr
+    assert len(invokes) == 1
+    assert f"{server.base_url} does not expose partner.echo" in proc.stderr
+    assert "agent-middleware/blob/main/QUICKSTART.md" in proc.stderr
+    assert "Running against a local gateway" in proc.stderr
+
+
+def test_permit_echo_retry_other_404_keeps_generic_message():
+    # A 404 before the tool call is not a missing tool.
+    routes = {"/": (404, {"detail": "not found"})}
+    with ScriptServer(routes) as server:
+        proc = _run_permit_script(
+            {
+                "AMW_API_KEY": "test-key",
+                "AMW_WALLET_ID": "w-demo",
+                "AMW_BASE_URL": server.base_url,
+            }
+        )
+    assert proc.returncode == 1
+    assert "AMW request failed" in proc.stderr
+    assert "does not expose" not in proc.stderr
+
+
+def test_readme_states_full_loop_gateway_requirement():
+    repo_root = os.path.join(os.path.dirname(__file__), "..")
+    with open(os.path.join(repo_root, "README.md"), encoding="utf-8") as handle:
+        readme = handle.read()
+    assert "## Running against a local gateway" in readme
+    section = readme.split("## Running against a local gateway", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    assert "partner.echo" in section
+    assert "agent-middleware/blob/main/QUICKSTART.md" in section
