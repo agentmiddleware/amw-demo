@@ -82,6 +82,18 @@ no account needed). Export the key as
 the example prints these instructions and exits without making any
 authenticated calls. The published receipt check above works today with no key.
 
+## Running against a local gateway
+
+`examples/permit_echo_retry.py` honors `AMW_BASE_URL`, but it always calls
+`partner.echo`, so it needs the hosted gateway or a gateway that exposes
+`partner.echo`. A gateway started locally with `make quickstart` from
+[agent-middleware](https://github.com/agentmiddleware/agent-middleware)
+exposes a different tool, so the example stops at the tool call with a 404
+and a message that points here. To run the same loop on your own machine
+(governed call, same key retry, offline receipt check) with no hosted key,
+follow the local walkthrough that matches that gateway:
+https://github.com/agentmiddleware/agent-middleware/blob/main/QUICKSTART.md
+
 ## Limits
 
 These apply to AMW itself, not just this demo:

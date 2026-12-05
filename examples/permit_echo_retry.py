@@ -3,6 +3,11 @@
 Needs AMW_API_KEY and AMW_WALLET_ID in the environment (see .env.example).
 Optional: AMW_ISSUER_WALLET_ID (defaults to AMW_WALLET_ID) and AMW_BASE_URL.
 
+The gateway at AMW_BASE_URL must expose the partner.echo tool. The hosted
+gateway does. A local gateway started with the agent-middleware quickstart
+does not, so use its own walkthrough instead (see "Running against a local
+gateway" in the README).
+
 Makes at most 2 invoke calls per run.
 """
 
@@ -15,6 +20,9 @@ import uuid
 
 TOOL = "partner.echo"
 SERVICE_ID = "partner.echo"
+LOCAL_QUICKSTART_URL = (
+    "https://github.com/agentmiddleware/agent-middleware/blob/main/QUICKSTART.md"
+)
 
 
 def _env(name: str) -> str | None:
@@ -96,6 +104,20 @@ def _api_error_exit(exc) -> int:
     return 1
 
 
+def _tool_not_found_exit(base_url: str) -> int:
+    """Explain a 404 from the tool call: this gateway has no partner.echo."""
+    print(
+        f"The gateway at {base_url} does not expose {TOOL} (HTTP 404). "
+        f"This example needs the hosted gateway, or a gateway that exposes "
+        f"{TOOL}. A local gateway started with the agent-middleware "
+        f"quickstart exposes a different tool, so follow its walkthrough "
+        f"instead: {LOCAL_QUICKSTART_URL}. "
+        'See "Running against a local gateway" in the README.',
+        file=sys.stderr,
+    )
+    return 1
+
+
 def main() -> int:
     api_key = _env("AMW_API_KEY")
     wallet_id = _env("AMW_WALLET_ID")
@@ -118,6 +140,7 @@ def main() -> int:
         + datetime.timedelta(minutes=15)
     ).isoformat()
 
+    calling_tool = False
     try:
         print(f"1. Creating a temporary permit scoped to {TOOL} with a small budget ...")
         permit = client.create_permit(
@@ -141,6 +164,7 @@ def main() -> int:
             f"2. Calling {TOOL} through the gateway "
             f"with idempotency key {idempotency_key} ..."
         )
+        calling_tool = True
         first = client.invoke(
             TOOL, arguments, wallet_id, permit_id, idempotency_key,
             service_id=SERVICE_ID,
@@ -160,6 +184,7 @@ def main() -> int:
         failed = _check_tool_response(second, "Retry call")
         if failed is not None:
             return failed
+        calling_tool = False
         second_id = extract_receipt_id(second)
         print(f"   Receipt id: {second_id}")
         if second_id != first_id:
@@ -184,6 +209,8 @@ def main() -> int:
         print(f"   Verified receipt {result.receipt_id} offline (kid {result.kid}).")
         return 0
     except AmwError as exc:
+        if calling_tool and exc.status == 404:
+            return _tool_not_found_exit(client.base_url)
         return _api_error_exit(exc)
 
 
