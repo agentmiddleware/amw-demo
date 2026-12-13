@@ -2,10 +2,10 @@
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
 
 import pytest
 
@@ -61,106 +61,37 @@ def test_cli_verify_missing_file_is_2():
     assert cli_main(["verify", "nope.json", "--keys", KEYS]) == 2
 
 
-class FakeAmwServer:
-    """A tiny fake AMW that replays the original receipt on same-key retry."""
-
-    def __init__(self):
-        self.calls = []
-        self.by_key = {}
-        self._server = None
-
-    def __enter__(self):
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-
-        outer = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def _send(self, payload, status=200):
-                body = json.dumps(payload).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(length) or b"{}")
-                outer.calls.append((self.path, body))
-                if self.path == "/v1/permits":
-                    self._send({"permit_id": "permit-test-1"})
-                elif self.path == "/mcp":
-                    key = self.headers["Idempotency-Key"]
-                    if key not in outer.by_key:
-                        receipt_id = f"rcpt-{len(outer.by_key) + 1}"
-                        outer.by_key[key] = {
-                            "content": [{"type": "text", "text": "echo"}],
-                            "isError": False,
-                            "structuredContent": {"echo": body["params"]["arguments"]},
-                            "receipt": {"receipt_id": receipt_id},
-                        }
-                    self._send(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": body["id"],
-                            "result": outer.by_key[key],
-                        }
-                    )
-                else:
-                    self._send({"detail": "not found"}, status=404)
-
-            def do_GET(self):
-                outer.calls.append((self.path, None))
-                self._send({"detail": "not found"}, status=404)
-
-        self._server = HTTPServer(("127.0.0.1", 0), Handler)
-        port = self._server.server_address[1]
-        thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        thread.start()
-        self.base_url = f"http://127.0.0.1:{port}"
-        return self
-
-    def __exit__(self, *args):
-        self._server.shutdown()
-        self._server.server_close()
-
-
-def test_same_key_retry_returns_identical_receipt():
-    with FakeAmwServer() as server:
-        client = AmwClient(base_url=server.base_url, api_key="test-key")
-        permit = client.create_permit(
-            issuer_wallet_id="w-1",
-            subject_wallet_id="w-1",
-            max_credits="5",
-            expires_at="2026-01-01T00:15:00+00:00",
-            allowed_tools=["partner.echo"],
-            scopes=["tool:partner.echo:invoke", "billing:charge"],
-            idempotency_key="permit-key-1",
-        )
-        assert permit["permit_id"] == "permit-test-1"
-        key = "retry-key-1"
-        args = {"message": "hello"}
-        first = client.invoke("partner.echo", args, "w-1", "permit-test-1", key)
-        second = client.invoke("partner.echo", args, "w-1", "permit-test-1", key)
-        first_id = extract_receipt_id(first)
-        second_id = extract_receipt_id(second)
-        assert first_id == second_id
-        invokes = [c for c in server.calls if c[0] == "/mcp"]
-        assert len(invokes) == 2
-        assert invokes[0] == invokes[1]
-        assert len(server.by_key) == 1
-
-
-def test_new_key_is_a_new_call():
-    with FakeAmwServer() as server:
-        client = AmwClient(base_url=server.base_url, api_key="test-key")
-        args = {"message": "hello"}
-        first = client.invoke("partner.echo", args, "w-1", "p-1", "key-a")
-        second = client.invoke("partner.echo", args, "w-1", "p-1", "key-b")
-        assert extract_receipt_id(first) != extract_receipt_id(second)
+@pytest.mark.parametrize("second_call", ["mcp", "new_key"])
+def test_receipt_replay_depends_on_key(local_echo, second_call):
+    permit = local_echo["permit"]
+    first = local_echo["mcp"]
+    second = local_echo[second_call]
+    calls = {item["request"]["id"]: item for item in (first, second)}
+    routes = {"/v1/permits": (200, permit["response"])}
+    with ScriptServer(routes, mcp_calls=calls) as server:
+        client = AmwClient(base_url=server.base_url, api_key=secrets.token_urlsafe())
+        issued = client.create_permit(**permit["request"])
+        assert issued == permit["response"]
+        receipts = []
+        for item in (first, second):
+            request = item["request"]
+            result = client.invoke(
+                "partner.echo",
+                request["params"]["arguments"],
+                permit["request"]["subject_wallet_id"],
+                issued["permit_id"],
+                request["id"],
+            )
+            receipts.append(extract_receipt_id(result))
+        assert server.calls == [
+            ("/v1/permits", permit["request"]),
+            ("/mcp", first["request"]),
+            ("/mcp", second["request"]),
+        ]
+        if second_call == "mcp":
+            assert receipts[0] == receipts[1] == local_echo["portable"]["receipt_id"]
+        else:
+            assert receipts[0] != receipts[1]
 
 
 def test_permit_echo_retry_missing_key_exits_2():
@@ -201,8 +132,9 @@ def test_verify_example_offline():
 class ScriptServer:
     """Localhost stand-in for AMW used to run the example offline."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, mcp_calls=None):
         self.routes = routes
+        self.mcp_calls = mcp_calls
         self.calls = []
         self._server = None
 
@@ -231,6 +163,13 @@ class ScriptServer:
             def do_POST(self):
                 body = self._read_body()
                 outer.calls.append((self.path, body))
+                if self.path == "/mcp" and outer.mcp_calls is not None:
+                    record = outer.mcp_calls.get(self.headers.get("Idempotency-Key"))
+                    if record is None or body != record["request"]:
+                        self.send_error(400)
+                    else:
+                        self._send(record["response"])
+                    return
                 for prefix, (status, payload) in outer.routes.items():
                     if self.path.startswith(prefix):
                         if self.path == "/mcp" and status == 200:
@@ -277,41 +216,6 @@ def _run_permit_script(env_extra):
     )
 
 
-def test_permit_echo_retry_success_uses_approved_copy(monkeypatch, capsys):
-    from examples import permit_echo_retry
-
-    class FakeClient:
-        base_url = "https://example.test"
-        expected_issuer = base_url
-
-        def create_permit(self, **kwargs):
-            return {"permit_id": "permit-1"}
-
-        def invoke(self, *args, **kwargs):
-            return {"receipt": {"receipt_id": "receipt-1"}}
-
-        def portable_receipt(self, receipt_id):
-            return {}
-
-        def trust_keys(self):
-            return {}
-
-    monkeypatch.setenv("AMW_API_KEY", "test-key")
-    monkeypatch.setenv("AMW_WALLET_ID", "test-wallet")
-    monkeypatch.setattr("amw_demo.client.AmwClient", FakeClient)
-    monkeypatch.setattr(
-        "amw_demo.verify.verify_receipt",
-        lambda *args, **kwargs: SimpleNamespace(ok=True, receipt_id="receipt-1", kid="kid-1"),
-    )
-
-    assert permit_echo_retry.main() == 0
-    output = capsys.readouterr().out
-    assert (
-        "a retry with the same key returns the original receipt instead of "
-        "dispatching again."
-    ) in output
-
-
 def test_permit_echo_retry_401_exits_2_without_key_leak():
     sentinel = "sentinel-key-for-401-test"
     routes = {"/": (401, {"detail": "missing credentials"})}
@@ -330,50 +234,53 @@ def test_permit_echo_retry_401_exits_2_without_key_leak():
     assert "Getting a key" in combined
 
 
-def test_mcp_demo_replays_and_verifies_with_separate_issuer():
-    with open(RECEIPT, encoding="utf-8") as handle:
-        receipt = json.load(handle)
-    with open(KEYS, encoding="utf-8") as handle:
-        keys = json.load(handle)
-    claims = json.loads(receipt["signing_input"])
+def test_mcp_demo_replays_and_verifies_with_separate_issuer(local_echo):
+    receipt = local_echo["portable"]
+    receipt_id = receipt["receipt_id"]
     routes = {
-        "/v1/permits": (200, {"permit_id": claims["permit_id"]}),
-        "/mcp": (200, {"result": {"isError": False, "receipt": claims}}),
-        f"/v1/receipts/{claims['receipt_id']}/portable": (200, receipt),
-        "/.well-known/trust-keys.json": (200, keys),
+        "/v1/permits": (200, local_echo["permit"]["response"]),
+        # The subprocess creates a fresh JSON-RPC ID. Echo it with the recorded result.
+        "/mcp": (200, {"result": local_echo["mcp"]["response"]["result"]}),
+        f"/v1/receipts/{receipt_id}/portable": (200, receipt),
+        "/.well-known/trust-keys.json": (200, local_echo["trust_keys"]),
     }
     with ScriptServer(routes) as server:
         proc = _run_permit_script(
             {
-                "AMW_API_KEY": "test-key",
-                "AMW_WALLET_ID": claims["wallet_id"],
+                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
                 "AMW_BASE_URL": server.base_url,
                 "AMW_EXPECTED_ISSUER": receipt["issuer"],
             }
         )
         assert proc.returncode == 0, proc.stderr
-        assert f"Verified receipt {claims['receipt_id']} offline" in proc.stdout
+        assert f"Verified receipt {receipt_id} offline" in proc.stdout
+        assert (
+            "a retry with the same key returns the original receipt instead of "
+            "dispatching again."
+        ) in proc.stdout
         assert [path for path, _ in server.calls] == [
             "/v1/permits",
             "/mcp",
             "/mcp",
-            f"/v1/receipts/{claims['receipt_id']}/portable",
+            f"/v1/receipts/{receipt_id}/portable",
             "/.well-known/trust-keys.json",
         ]
         assert server.calls[1] == server.calls[2]
+        assert server.calls[1][1]["params"] == local_echo["mcp"]["request"]["params"]
 
 
 @pytest.mark.parametrize("status", [404, 421])
-def test_mcp_host_or_endpoint_error_never_switches_transport(status):
+def test_mcp_host_or_endpoint_error_never_switches_transport(status, local_echo):
     routes = {
-        "/v1/permits": (200, {"permit_id": "permit-test-1"}),
+        "/v1/permits": (200, local_echo["permit"]["response"]),
         "/mcp": (status, {}),
     }
     with ScriptServer(routes) as server:
         proc = _run_permit_script(
             {
-                "AMW_API_KEY": "test-key",
-                "AMW_WALLET_ID": "w-demo",
+                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
                 "AMW_BASE_URL": server.base_url,
             }
         )
@@ -383,9 +290,9 @@ def test_mcp_host_or_endpoint_error_never_switches_transport(status):
     assert "operator" in proc.stderr
 
 
-def test_permit_echo_retry_is_error_exits_1_before_retry():
+def test_permit_echo_retry_is_error_exits_1_before_retry(local_echo):
     routes = {
-        "/v1/permits": (200, {"permit_id": "permit-test-1"}),
+        "/v1/permits": (200, local_echo["permit"]["response"]),
         "/mcp": (
             200,
             {
@@ -394,7 +301,6 @@ def test_permit_echo_retry_is_error_exits_1_before_retry():
                     "isError": True,
                     "structuredContent": {"echo": {}},
                     "receipt": {
-                        "receipt_id": "rcpt-1",
                         "outcome": "error",
                         "reason": "upstream tool failed",
                     },
@@ -405,8 +311,8 @@ def test_permit_echo_retry_is_error_exits_1_before_retry():
     with ScriptServer(routes) as server:
         proc = _run_permit_script(
             {
-                "AMW_API_KEY": "test-key",
-                "AMW_WALLET_ID": "w-demo",
+                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
                 "AMW_BASE_URL": server.base_url,
             }
         )
@@ -419,10 +325,12 @@ def test_permit_echo_retry_is_error_exits_1_before_retry():
 
 
 @pytest.mark.parametrize("transport", ["mcp", "legacy-rest"])
-def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough(transport):
+def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough(
+    transport, local_echo
+):
     path = "/mcp" if transport == "mcp" else "/mcp/tools/partner.echo/invoke"
     routes = {
-        "/v1/permits": (200, {"permit_id": "permit-test-1"}),
+        "/v1/permits": (200, local_echo["permit"]["response"]),
         path: (
             (200, {"error": {"code": -32001, "message": "Tool not found"}})
             if transport == "mcp"
@@ -432,8 +340,8 @@ def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough(transport)
     with ScriptServer(routes) as server:
         proc = _run_permit_script(
             {
-                "AMW_API_KEY": "test-key",
-                "AMW_WALLET_ID": "w-demo",
+                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
                 "AMW_BASE_URL": server.base_url,
                 "AMW_TRANSPORT": transport,
             }

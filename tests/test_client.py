@@ -2,6 +2,7 @@
 
 import io
 import json
+import secrets
 import urllib.error
 
 import pytest
@@ -102,35 +103,36 @@ def test_hosted_origin_and_issuer_are_configured_separately(monkeypatch):
     assert AmwClient().expected_issuer == client.expected_issuer
 
 
-def test_invoke_request_shape(captured):
-    client = AmwClient(base_url="https://x.example", api_key="k123")
+@pytest.mark.parametrize("metadata_only", [False, True])
+def test_invoke_request_shape(captured, local_echo, metadata_only):
+    api_key = secrets.token_urlsafe()
+    client = AmwClient(base_url="https://x.example", api_key=api_key)
+    request = local_echo["mcp"]["request"]
+    response = local_echo["mcp"]["response"]
+    receipt = response["result"]["receipt"]
+    if metadata_only:
+        # Also exercise the standard MCP metadata without the duplicate field.
+        del response["result"]["receipt"]
+    client_module.urllib.request.urlopen.handler = lambda _: FakeResponse(response)
 
-    def handler(request):
-        assert request.full_url == "https://x.example/mcp"
-        assert request.get_method() == "POST"
-        assert request.get_header("Idempotency-key") == "key-1"
-        assert request.get_header("X-api-key") == "k123"
-        assert request.get_header("Content-type") == "application/json"
-        assert request.get_header("Accept") == "application/json, text/event-stream"
-        assert _request_json(request) == {
-            "jsonrpc": "2.0",
-            "id": "key-1",
-            "method": "tools/call",
-            "params": {
-                "name": "partner.echo",
-                "arguments": {"message": "hi"},
-                "_meta": {"io.agentmiddleware/permit_id": "permit-1"},
-            },
-        }
-        meta = {"io.agentmiddleware/receipt": {"receipt_id": "rcpt-1"}}
-        return FakeResponse(
-            {"jsonrpc": "2.0", "id": "key-1", "result": {"_meta": meta}}
-        )
+    out = client.invoke(
+        "partner.echo",
+        request["params"]["arguments"],
+        local_echo["permit"]["request"]["subject_wallet_id"],
+        local_echo["permit"]["response"]["permit_id"],
+        request["id"],
+    )
 
-    client_module.urllib.request.urlopen.handler = handler
-    out = client.invoke("partner.echo", {"message": "hi"}, "w-1", "permit-1", "key-1")
-    assert extract_receipt_id(out) == "rcpt-1"
-    assert len(captured) == 1
+    (call,) = captured
+    assert call.full_url == "https://x.example/mcp"
+    assert call.get_method() == "POST"
+    assert call.get_header("Idempotency-key") == request["id"] == response["id"]
+    assert call.get_header("X-api-key") == api_key
+    assert call.get_header("Content-type") == "application/json"
+    assert call.get_header("Accept") == "application/json, text/event-stream"
+    assert _request_json(call) == request
+    assert out["receipt"] == receipt
+    assert extract_receipt_id(out) == local_echo["portable"]["receipt_id"]
 
 
 @pytest.mark.parametrize(
@@ -160,35 +162,23 @@ def test_invalid_rpc_response_never_reissues_or_switches_transport(
     assert [call.full_url for call in captured] == ["https://x.example/mcp"]
 
 
-def test_explicit_legacy_request_shape(captured):
-    client = AmwClient(base_url="https://x.example", api_key="k123")
-
-    def handler(request):
-        assert request.full_url == "https://x.example/mcp/tools/partner.echo/invoke"
-        assert request.get_method() == "POST"
-        body = _request_json(request)
-        assert body["name"] == "partner.echo"
-        assert body["arguments"] == {"message": "hi"}
-        assert body["mcp_context"] == {
-            "wallet_id": "w-1",
-            "permit_id": "permit-1",
-            "idempotency_key": "key-1",
-        }
-        return FakeResponse({"receipt": {"receipt_id": "rcpt-1"}, "content": []})
-
-    client_module.urllib.request.urlopen.handler = handler
-    try:
-        out = client.invoke(
-            "partner.echo",
-            {"message": "hi"},
-            "w-1",
-            "permit-1",
-            "key-1",
-            service_id="partner.echo",
-        )
-    finally:
-        del client_module.urllib.request.urlopen.handler
-    assert extract_receipt_id(out) == "rcpt-1"
+def test_explicit_legacy_request_shape(captured, local_echo):
+    client = AmwClient(base_url="https://x.example", api_key="")
+    request = local_echo["legacy"]["request"]
+    request["mcp_context"]["idempotency_key"] = secrets.token_hex(16)
+    response = local_echo["legacy"]["response"]
+    client_module.urllib.request.urlopen.handler = lambda _: FakeResponse(response)
+    out = client.invoke(
+        "partner.echo",
+        request["arguments"],
+        **request["mcp_context"],
+        service_id="partner.echo",
+    )
+    (call,) = captured
+    assert call.full_url == "https://x.example/mcp/tools/partner.echo/invoke"
+    assert call.get_method() == "POST"
+    assert _request_json(call) == request
+    assert extract_receipt_id(out) == response["receipt"]["receipt_id"]
 
 
 def test_401_message_points_to_key_docs(monkeypatch):
