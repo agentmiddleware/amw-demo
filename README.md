@@ -32,7 +32,7 @@ Get a free demo key (no account needed) at
 https://www.agentmiddleware.dev/demo-key/ or from a terminal:
 
 ```bash
-curl -s -X POST https://api.thisisatest.tech/v1/demo/keys
+curl -fsS -X POST https://api.agentmiddleware.dev/v1/demo/keys
 ```
 
 The response includes `api_key` and `wallet_id`.
@@ -82,13 +82,45 @@ no account needed). Export the key as
 the example prints these instructions and exits without making any
 authenticated calls. The published receipt check above works today with no key.
 
+## Gateway and receipt settings
+
+The demo sends requests to `https://api.agentmiddleware.dev`. Its default
+transport uses the gateway's stateless `POST /mcp` endpoint. Both
+`tools/call` requests send the same `Idempotency-Key` header, arguments and
+explicit permit ID in `params._meta["io.agentmiddleware/permit_id"]`.
+The wallet comes from the API key. The example stops on any error and
+never switches transports or resends a failed call.
+
+The hosted gateway currently labels receipts and key documents with
+`https://api.thisisatest.tech`. The demo checks both labels against that
+expected value independently of the HTTP address. For another gateway,
+`AMW_BASE_URL` selects the HTTP address and supplies the default issuer label.
+Use `AMW_EXPECTED_ISSUER` when the operator confirms a different label.
+These labels are unsigned. Trust in the signing key still depends on a
+trusted distribution channel. The historical sample always uses the
+issuer label and key snapshot published with it.
+
+If `POST /mcp` returns HTTP 404 or the gateway rejects the host with HTTP
+421, ask the operator to confirm the endpoint. A new run uses a new key.
+If an earlier call has an uncertain outcome, reconcile it before starting
+another run.
+
+Only use compatibility mode when the gateway requires the deprecated REST
+invoke endpoint. In Python, passing an explicit `service_id` to
+`AmwClient.invoke` selects that endpoint. For the demo, select it before
+starting a new run.
+
+```bash
+AMW_TRANSPORT=legacy-rest python examples/permit_echo_retry.py
+```
+
 ## Running against a local gateway
 
 `examples/permit_echo_retry.py` honors `AMW_BASE_URL`, but it always calls
 `partner.echo`, so it needs the hosted gateway or a gateway that exposes
 `partner.echo`. A gateway started locally with `make quickstart` from
 [agent-middleware](https://github.com/agentmiddleware/agent-middleware)
-exposes a different tool, so the example stops at the tool call with a 404
+exposes a different tool, so the example stops at the tool call with an error
 and a message that points here. To run the same loop on your own machine
 (governed call, same key retry, offline receipt check) with no hosted key,
 follow the local walkthrough that matches that gateway:
@@ -106,10 +138,10 @@ These apply to AMW itself, not just this demo:
 
 ## Links
 
-- Interactive docs: https://api.thisisatest.tech/docs
-- OpenAPI spec: https://api.thisisatest.tech/openapi.json
-- Agent docs: https://api.thisisatest.tech/llms.txt
-- Security limitations: https://api.thisisatest.tech/SECURITY_LIMITATIONS.md
+- Interactive docs: https://api.agentmiddleware.dev/docs
+- OpenAPI spec: https://api.agentmiddleware.dev/openapi.json
+- Agent docs: https://api.agentmiddleware.dev/llms.txt
+- Security limitations: https://api.agentmiddleware.dev/SECURITY_LIMITATIONS.md
 
 This repo speaks only to the public API above. It bundles no private code
 and needs no private access except a demo key from the demo key page for

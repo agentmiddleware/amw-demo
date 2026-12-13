@@ -1,0 +1,319 @@
+{
+  "permit": {
+    "request": {
+      "issuer_wallet_id": "agt-c07112eb24a5",
+      "subject_wallet_id": "agt-c07112eb24a5",
+      "max_credits": "5",
+      "expires_at": "2026-12-13T12:07:14.509831+00:00",
+      "allowed_tools": [
+        "partner.echo"
+      ],
+      "scopes": [
+        "tool:partner.echo:invoke",
+        "billing:charge"
+      ]
+    },
+    "response": {
+      "permit_id": "permit-660c4e4c75564e81"
+    }
+  },
+  "mcp": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": "b46f4010-e828-47b4-b461-38a8bba10f58",
+      "method": "tools/call",
+      "params": {
+        "name": "partner.echo",
+        "arguments": {
+          "message": "hello from the AMW demo"
+        },
+        "_meta": {
+          "io.agentmiddleware/permit_id": "permit-660c4e4c75564e81"
+        }
+      }
+    },
+    "response": {
+      "jsonrpc": "2.0",
+      "id": "b46f4010-e828-47b4-b461-38a8bba10f58",
+      "result": {
+        "_meta": {
+          "io.agentmiddleware/receipt": {
+            "action_contract_version": null,
+            "action_payload_hash": null,
+            "action_schema_id": null,
+            "action_schema_version": null,
+            "action_public_tool_id": null,
+            "action_upstream_binding_hash": null,
+            "receipt_id": "rcpt-cbfb74b223034308",
+            "idempotency_record_id": "idm-3209950607f74d9e",
+            "dispatch_attempt_id": null,
+            "permit_id": "permit-660c4e4c75564e81",
+            "wallet_id": "agt-c07112eb24a5",
+            "key_id": "key_0a18b39c1477",
+            "tool": "partner.echo",
+            "request_hash": "c6d6ac494e2f515bad52c47fcd26dcc2ebabe7ceba47b4ac3f837fb1ca258a1e",
+            "response_hash": "c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55",
+            "ledger_entry_id": "6fe43ec5-fbb0-4e20-9b07-c478c02945cb",
+            "credits_authorized": "2.00000000",
+            "credits_charged": "2.00000000",
+            "outcome": "success",
+            "reason_code": null,
+            "enforcement_mode": "enforce",
+            "gateway_build": null,
+            "audit_event_id": "audit-06e499c5ae2b4bfd",
+            "approval_id": null,
+            "permit_digest": "baa3a5ab3cfa878fbe9ceb86d53c4cd4181fa56c016ad7caec7ed06d94533ff3",
+            "approval_digest": null,
+            "counterparty": null,
+            "sequence": null,
+            "prev_receipt_digest": null,
+            "constraints_evaluated": {},
+            "created_at": "2026-12-13T11:52:14.704031",
+            "signature": "gAvWtg5vkYkVJaXxwudxK6grKqlHDZrg10+dP+PWPaZp0yC/tlyj118vOyZr+SQ9pUc4hy6uEtIRg4lXIXUKAw==",
+            "signature_key_id": "local-dev-ed25519"
+          }
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"message\": \"hello from the AMW demo\"}"
+          }
+        ],
+        "isError": false,
+        "receipt": {
+          "action_contract_version": null,
+          "action_payload_hash": null,
+          "action_schema_id": null,
+          "action_schema_version": null,
+          "action_public_tool_id": null,
+          "action_upstream_binding_hash": null,
+          "receipt_id": "rcpt-cbfb74b223034308",
+          "idempotency_record_id": "idm-3209950607f74d9e",
+          "dispatch_attempt_id": null,
+          "permit_id": "permit-660c4e4c75564e81",
+          "wallet_id": "agt-c07112eb24a5",
+          "key_id": "key_0a18b39c1477",
+          "tool": "partner.echo",
+          "request_hash": "c6d6ac494e2f515bad52c47fcd26dcc2ebabe7ceba47b4ac3f837fb1ca258a1e",
+          "response_hash": "c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55",
+          "ledger_entry_id": "6fe43ec5-fbb0-4e20-9b07-c478c02945cb",
+          "credits_authorized": "2.00000000",
+          "credits_charged": "2.00000000",
+          "outcome": "success",
+          "reason_code": null,
+          "enforcement_mode": "enforce",
+          "gateway_build": null,
+          "audit_event_id": "audit-06e499c5ae2b4bfd",
+          "approval_id": null,
+          "permit_digest": "baa3a5ab3cfa878fbe9ceb86d53c4cd4181fa56c016ad7caec7ed06d94533ff3",
+          "approval_digest": null,
+          "counterparty": null,
+          "sequence": null,
+          "prev_receipt_digest": null,
+          "constraints_evaluated": {},
+          "created_at": "2026-12-13T11:52:14.704031",
+          "signature": "gAvWtg5vkYkVJaXxwudxK6grKqlHDZrg10+dP+PWPaZp0yC/tlyj118vOyZr+SQ9pUc4hy6uEtIRg4lXIXUKAw==",
+          "signature_key_id": "local-dev-ed25519"
+        }
+      }
+    }
+  },
+  "new_key": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": "f69e257c-a55c-42ea-9b81-279ba6918d6d",
+      "method": "tools/call",
+      "params": {
+        "name": "partner.echo",
+        "arguments": {
+          "message": "hello from the AMW demo"
+        },
+        "_meta": {
+          "io.agentmiddleware/permit_id": "permit-660c4e4c75564e81"
+        }
+      }
+    },
+    "response": {
+      "jsonrpc": "2.0",
+      "id": "f69e257c-a55c-42ea-9b81-279ba6918d6d",
+      "result": {
+        "_meta": {
+          "io.agentmiddleware/receipt": {
+            "action_contract_version": null,
+            "action_payload_hash": null,
+            "action_schema_id": null,
+            "action_schema_version": null,
+            "action_public_tool_id": null,
+            "action_upstream_binding_hash": null,
+            "receipt_id": "rcpt-327106ddc70746c6",
+            "idempotency_record_id": "idm-1d264be64f774ac3",
+            "dispatch_attempt_id": null,
+            "permit_id": "permit-660c4e4c75564e81",
+            "wallet_id": "agt-c07112eb24a5",
+            "key_id": "key_0a18b39c1477",
+            "tool": "partner.echo",
+            "request_hash": "c6d6ac494e2f515bad52c47fcd26dcc2ebabe7ceba47b4ac3f837fb1ca258a1e",
+            "response_hash": "c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55",
+            "ledger_entry_id": "71a5fc0d-d95f-48aa-903e-a395b98630dd",
+            "credits_authorized": "2.00000000",
+            "credits_charged": "2.00000000",
+            "outcome": "success",
+            "reason_code": null,
+            "enforcement_mode": "enforce",
+            "gateway_build": null,
+            "audit_event_id": "audit-d7369ce1ca0544c7",
+            "approval_id": null,
+            "permit_digest": "baa3a5ab3cfa878fbe9ceb86d53c4cd4181fa56c016ad7caec7ed06d94533ff3",
+            "approval_digest": null,
+            "counterparty": null,
+            "sequence": null,
+            "prev_receipt_digest": null,
+            "constraints_evaluated": {},
+            "created_at": "2026-12-13T11:52:15.045113",
+            "signature": "Pjpr5gqZ2FMjxoArNOS5KTKe+gJwUIiqdSlq4mT9BKiwVu7LcYxpqVzeB7Dlo7LoK0kNYNWvc14O6GYolOVGAQ==",
+            "signature_key_id": "local-dev-ed25519"
+          }
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"message\": \"hello from the AMW demo\"}"
+          }
+        ],
+        "isError": false,
+        "receipt": {
+          "action_contract_version": null,
+          "action_payload_hash": null,
+          "action_schema_id": null,
+          "action_schema_version": null,
+          "action_public_tool_id": null,
+          "action_upstream_binding_hash": null,
+          "receipt_id": "rcpt-327106ddc70746c6",
+          "idempotency_record_id": "idm-1d264be64f774ac3",
+          "dispatch_attempt_id": null,
+          "permit_id": "permit-660c4e4c75564e81",
+          "wallet_id": "agt-c07112eb24a5",
+          "key_id": "key_0a18b39c1477",
+          "tool": "partner.echo",
+          "request_hash": "c6d6ac494e2f515bad52c47fcd26dcc2ebabe7ceba47b4ac3f837fb1ca258a1e",
+          "response_hash": "c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55",
+          "ledger_entry_id": "71a5fc0d-d95f-48aa-903e-a395b98630dd",
+          "credits_authorized": "2.00000000",
+          "credits_charged": "2.00000000",
+          "outcome": "success",
+          "reason_code": null,
+          "enforcement_mode": "enforce",
+          "gateway_build": null,
+          "audit_event_id": "audit-d7369ce1ca0544c7",
+          "approval_id": null,
+          "permit_digest": "baa3a5ab3cfa878fbe9ceb86d53c4cd4181fa56c016ad7caec7ed06d94533ff3",
+          "approval_digest": null,
+          "counterparty": null,
+          "sequence": null,
+          "prev_receipt_digest": null,
+          "constraints_evaluated": {},
+          "created_at": "2026-12-13T11:52:15.045113",
+          "signature": "Pjpr5gqZ2FMjxoArNOS5KTKe+gJwUIiqdSlq4mT9BKiwVu7LcYxpqVzeB7Dlo7LoK0kNYNWvc14O6GYolOVGAQ==",
+          "signature_key_id": "local-dev-ed25519"
+        }
+      }
+    }
+  },
+  "portable": {
+    "schema_version": "1.0",
+    "receipt_id": "rcpt-cbfb74b223034308",
+    "issuer": "https://api.thisisatest.tech",
+    "alg": "Ed25519",
+    "kid": "local-dev-ed25519",
+    "canonicalization": "awi-canonical-json/1",
+    "signing_input": "{\"alg\":\"Ed25519\",\"audit_event_id\":\"audit-06e499c5ae2b4bfd\",\"created_at\":\"2026-12-13T11:52:14.704031+00:00\",\"credits_authorized\":\"2\",\"credits_charged\":\"2\",\"enforcement_mode\":\"enforce\",\"idempotency_record_id\":\"idm-3209950607f74d9e\",\"key_id\":\"key_0a18b39c1477\",\"kid\":\"local-dev-ed25519\",\"ledger_entry_id\":\"6fe43ec5-fbb0-4e20-9b07-c478c02945cb\",\"outcome\":\"success\",\"payload_hash\":\"0e70055475e3b6ac404af793f1c5c9a2999b4f6e3a55dea5abbbd74f15ce2e3d\",\"permit_digest\":\"baa3a5ab3cfa878fbe9ceb86d53c4cd4181fa56c016ad7caec7ed06d94533ff3\",\"permit_id\":\"permit-660c4e4c75564e81\",\"receipt_id\":\"rcpt-cbfb74b223034308\",\"request_hash\":\"c6d6ac494e2f515bad52c47fcd26dcc2ebabe7ceba47b4ac3f837fb1ca258a1e\",\"response_hash\":\"c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55\",\"tool\":\"partner.echo\",\"wallet_id\":\"agt-c07112eb24a5\"}",
+    "signature": "gAvWtg5vkYkVJaXxwudxK6grKqlHDZrg10+dP+PWPaZp0yC/tlyj118vOyZr+SQ9pUc4hy6uEtIRg4lXIXUKAw==",
+    "keys_url": "/.well-known/trust-keys.json"
+  },
+  "trust_keys": {
+    "schema_version": "1.0",
+    "issuer": "https://api.thisisatest.tech",
+    "alg": "Ed25519",
+    "canonicalization": "awi-canonical-json/1",
+    "keys": [
+      {
+        "kid": "local-dev-ed25519",
+        "alg": "Ed25519",
+        "status": "active",
+        "public_key_b64": "8sqGxSOVW1gOteEUEneBKr26GN0SecssPpEDTEnF14U=",
+        "created_at": "2026-12-13T11:52:14.395260",
+        "activated_at": "2026-12-13T11:52:14.395190",
+        "retired_at": null,
+        "jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "8sqGxSOVW1gOteEUEneBKr26GN0SecssPpEDTEnF14U",
+          "kid": "local-dev-ed25519",
+          "alg": "EdDSA",
+          "use": "sig"
+        }
+      }
+    ],
+    "verification": {
+      "portable_receipt": "/v1/receipts/{receipt_id}/portable",
+      "note": "Verify signature over the bundle's `signing_input` bytes with the key whose `kid` matches. Reading a receipt requires authorization; verifying one you were given does not."
+    }
+  },
+  "legacy": {
+    "request": {
+      "name": "partner.echo",
+      "arguments": {
+        "message": "hello from the AMW demo"
+      },
+      "mcp_context": {
+        "wallet_id": "agt-4cd9a13a0bca",
+        "permit_id": "permit-c843e183775b4269"
+      }
+    },
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"message\": \"hello from the AMW demo\"}"
+        }
+      ],
+      "isError": false,
+      "structuredContent": null,
+      "receipt": {
+        "action_contract_version": null,
+        "action_payload_hash": null,
+        "action_schema_id": null,
+        "action_schema_version": null,
+        "action_public_tool_id": null,
+        "action_upstream_binding_hash": null,
+        "receipt_id": "rcpt-d4cd8da548e64370",
+        "idempotency_record_id": "idm-968d303da4fb4fcc",
+        "dispatch_attempt_id": null,
+        "permit_id": "permit-c843e183775b4269",
+        "wallet_id": "agt-4cd9a13a0bca",
+        "key_id": "key_512ab84fbe9e",
+        "tool": "partner.echo",
+        "request_hash": "c1cea92eb4c991357f90c629a7c924996e6d9d52e1d39565860fa020e3c9562a",
+        "response_hash": "c4456bef401d854f12abb2ee74d985937ae64945001b4f41e90ce0637d392d55",
+        "ledger_entry_id": "d808a851-28f4-488d-b870-e0b854359ef9",
+        "credits_authorized": "2.00000000",
+        "credits_charged": "2.00000000",
+        "outcome": "success",
+        "reason_code": null,
+        "enforcement_mode": "enforce",
+        "gateway_build": null,
+        "audit_event_id": "audit-7375b46d73884236",
+        "approval_id": null,
+        "permit_digest": "d55db0e633c8c24d201eebf3d8e73c6cbd3705339c415fd4a710a197e86eca85",
+        "approval_digest": null,
+        "counterparty": null,
+        "sequence": null,
+        "prev_receipt_digest": null,
+        "constraints_evaluated": {},
+        "created_at": "2026-12-13T11:52:19.954824",
+        "signature": "TTH1NzH/IIhHeQz+GjvifSY4YCcxjD35Ahx/iWaNo9kdTRgC9eOy0MVHwiFspwFLJSrq5joLNmsSldXE+zLDDA==",
+        "signature_key_id": "local-dev-ed25519"
+      }
+    }
+  }
+}

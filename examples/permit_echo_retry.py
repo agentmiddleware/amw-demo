@@ -1,7 +1,8 @@
 """Full AMW loop: permit, echo call, retry with the same key, offline verification.
 
 Needs AMW_API_KEY and AMW_WALLET_ID in the environment (see .env.example).
-Optional: AMW_ISSUER_WALLET_ID (defaults to AMW_WALLET_ID) and AMW_BASE_URL.
+Optional: AMW_ISSUER_WALLET_ID (defaults to AMW_WALLET_ID), AMW_BASE_URL,
+AMW_EXPECTED_ISSUER and AMW_TRANSPORT (defaults to mcp).
 
 The gateway at AMW_BASE_URL must expose the partner.echo tool. The hosted
 gateway does. A local gateway started with the agent-middleware quickstart
@@ -19,7 +20,6 @@ import sys
 import uuid
 
 TOOL = "partner.echo"
-SERVICE_ID = "partner.echo"
 LOCAL_QUICKSTART_URL = (
     "https://github.com/agentmiddleware/agent-middleware/blob/main/QUICKSTART.md"
 )
@@ -92,6 +92,14 @@ def _check_tool_response(response: dict, label: str) -> int | None:
 def _api_error_exit(exc) -> int:
     """Print a short message for an AmwError (no traceback) and pick a code."""
     status = getattr(exc, "status", None)
+    if status == 421:
+        print(
+            "The gateway rejected the API host (HTTP 421). Ask the operator "
+            "to confirm AMW_BASE_URL and the hosted issuer. No transport "
+            "switch was attempted. See the README before starting a new demo.",
+            file=sys.stderr,
+        )
+        return 1
     if status in (401, 403):
         print(
             f"AMW rejected the request (HTTP {status}). The demo key is "
@@ -105,9 +113,9 @@ def _api_error_exit(exc) -> int:
 
 
 def _tool_not_found_exit(base_url: str) -> int:
-    """Explain a 404 from the tool call: this gateway has no partner.echo."""
+    """Explain a missing partner.echo on a local gateway."""
     print(
-        f"The gateway at {base_url} does not expose {TOOL} (HTTP 404). "
+        f"The gateway at {base_url} does not expose {TOOL}. "
         f"This example needs the hosted gateway, or a gateway that exposes "
         f"{TOOL}. A local gateway started with the agent-middleware "
         f"quickstart exposes a different tool, so follow its walkthrough "
@@ -130,6 +138,11 @@ def main() -> int:
         print("  export AMW_WALLET_ID='<your wallet id>'")
         return 2
     issuer_wallet_id = _env("AMW_ISSUER_WALLET_ID") or wallet_id
+    transport = _env("AMW_TRANSPORT") or "mcp"
+    if transport not in {"mcp", "legacy-rest"}:
+        print("AMW_TRANSPORT must be mcp or legacy-rest.", file=sys.stderr)
+        return 2
+    service_id = TOOL if transport == "legacy-rest" else None
 
     from amw_demo.client import AmwClient, AmwError, extract_receipt_id
     from amw_demo.verify import verify_receipt
@@ -167,7 +180,7 @@ def main() -> int:
         calling_tool = True
         first = client.invoke(
             TOOL, arguments, wallet_id, permit_id, idempotency_key,
-            service_id=SERVICE_ID,
+            service_id=service_id,
         )
         failed = _check_tool_response(first, "First call")
         if failed is not None:
@@ -179,7 +192,7 @@ def main() -> int:
         print("3. Retrying with the SAME key and SAME arguments ...")
         second = client.invoke(
             TOOL, arguments, wallet_id, permit_id, idempotency_key,
-            service_id=SERVICE_ID,
+            service_id=service_id,
         )
         failed = _check_tool_response(second, "Retry call")
         if failed is not None:
@@ -202,15 +215,29 @@ def main() -> int:
         print("4. Fetching the portable receipt and verifying it offline ...")
         portable = client.portable_receipt(first_id)
         keys = client.trust_keys()
-        result = verify_receipt(portable, keys, expected_issuer=client.base_url)
+        result = verify_receipt(portable, keys, expected_issuer=client.expected_issuer)
         if not result.ok:
             print(f"   Receipt verification failed: {result.reason}", file=sys.stderr)
+            return 1
+        if result.receipt_id != first_id:
+            print("   Signed receipt id differs from the tool result.", file=sys.stderr)
             return 1
         print(f"   Verified receipt {result.receipt_id} offline (kid {result.kid}).")
         return 0
     except AmwError as exc:
-        if calling_tool and exc.status == 404:
-            return _tool_not_found_exit(client.base_url)
+        if calling_tool:
+            if exc.status == 404 and transport == "mcp":
+                print(
+                    "The gateway did not expose POST /mcp (HTTP 404). "
+                    "Check the endpoint with the operator. See the README "
+                    "for the legacy transport option before starting a new demo.",
+                    file=sys.stderr,
+                )
+                return 1
+            if exc.status == 404 or (
+                isinstance(exc.detail, dict) and exc.detail.get("code") == -32001
+            ):
+                return _tool_not_found_exit(client.base_url)
         return _api_error_exit(exc)
 
 
