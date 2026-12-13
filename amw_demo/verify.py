@@ -208,7 +208,7 @@ def verify_receipt(
         return VerificationResult(
             False, "signed receipt is missing receipt_id", undetermined=True
         )
-    if receipt_id is not None and receipt_id != signed_id:
+    if "receipt_id" in receipt and receipt_id != signed_id:
         return VerificationResult(ok=False, reason="receipt_id mismatch")
     if envelope_kid != kid:
         return VerificationResult(ok=False, reason="signed key id mismatch")

@@ -186,6 +186,16 @@ def test_envelope_receipt_id_must_match_signed_id(receipt, keys):
     assert "receipt_id" in result.reason
 
 
+def test_explicit_null_receipt_id_disagrees_with_signed_id(receipt, keys):
+    expected_id = receipt.pop("receipt_id")
+    signed_only = verify_receipt(receipt, keys)
+    assert signed_only.ok and signed_only.receipt_id == expected_id
+    receipt["receipt_id"] = None
+    result = verify_receipt(receipt, keys)
+    assert not result.ok and not result.undetermined
+    assert "receipt_id" in result.reason
+
+
 @pytest.mark.parametrize(
     "field", ["receipt_id", "wallet_id", "permit_id", "tool", "outcome", "request_hash"]
 )
