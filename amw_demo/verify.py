@@ -54,7 +54,7 @@ def verify_receipt(
     trust_keys: dict,
     expected_issuer: str | None = None,
 ) -> VerificationResult:
-    """Verify one portable receipt bundle against a trust keys document."""
+    """Verify a portable receipt. Issuer labels are unsigned configuration checks."""
     try:
         signing_input = receipt["signing_input"]
         signature_b64 = receipt["signature"]
@@ -132,6 +132,18 @@ def verify_receipt(
             issuer=issuer,
         )
 
+    if not isinstance(claims, dict):
+        return VerificationResult(ok=False, reason="signed claims must be an object")
+    signed_id = claims.get("receipt_id")
+    if not isinstance(signed_id, str) or not signed_id:
+        return VerificationResult(
+            ok=False, reason="signed receipt is missing receipt_id"
+        )
+    if receipt_id is not None and receipt_id != signed_id:
+        return VerificationResult(ok=False, reason="receipt_id mismatch")
+    if "kid" in claims and claims["kid"] != kid:
+        return VerificationResult(ok=False, reason="signed key id mismatch")
+
     payload_hash = claims.get("payload_hash")
     if payload_hash is not None:
         rest = {k: v for k, v in claims.items() if k != "payload_hash"}
@@ -152,10 +164,15 @@ def verify_receipt(
                 issuer=issuer,
             )
 
-    if expected_issuer is not None and issuer != expected_issuer:
+    if expected_issuer is not None and (
+        issuer != expected_issuer or trust_keys.get("issuer") != expected_issuer
+    ):
         return VerificationResult(
             ok=False,
-            reason=f"issuer mismatch: got {issuer!r}, expected {expected_issuer!r}",
+            reason=(
+                f"issuer mismatch: receipt {issuer!r}, key set "
+                f"{trust_keys.get('issuer')!r}, expected {expected_issuer!r}"
+            ),
             receipt_id=receipt_id,
             kid=kid,
             issuer=issuer,
@@ -164,7 +181,7 @@ def verify_receipt(
     return VerificationResult(
         ok=True,
         reason="signature valid",
-        receipt_id=receipt_id or claims.get("receipt_id"),
+        receipt_id=signed_id,
         kid=kid,
         issuer=issuer,
         tool=claims.get("tool"),

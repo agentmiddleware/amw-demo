@@ -1,7 +1,7 @@
 """Tiny AMW client built on the Python standard library.
 
 Only speaks the public API described by the live OpenAPI document at
-https://api.thisisatest.tech/openapi.json. Authentication uses an
+https://api.agentmiddleware.dev/openapi.json. Authentication uses an
 API key read from the AMW_API_KEY environment variable.
 """
 
@@ -12,7 +12,10 @@ import os
 import urllib.error
 import urllib.request
 
-DEFAULT_BASE_URL = "https://api.thisisatest.tech"
+DEFAULT_BASE_URL = "https://api.agentmiddleware.dev"
+# The hosted issuer label can migrate separately from the HTTP origin.
+# Never learn the expected value from a response we are about to check.
+HOSTED_ISSUER = "https://api.thisisatest.tech"
 
 _GETTING_KEY_HINT = (
     "Get a demo key at https://www.agentmiddleware.dev/demo-key/. "
@@ -61,9 +64,15 @@ class AmwClient:
         self,
         base_url: str | None = None,
         api_key: str | None = None,
+        expected_issuer: str | None = None,
     ):
         base = base_url or os.environ.get("AMW_BASE_URL", DEFAULT_BASE_URL)
         self.base_url = base.rstrip("/")
+        self.expected_issuer = (
+            expected_issuer
+            or os.environ.get("AMW_EXPECTED_ISSUER")
+            or (HOSTED_ISSUER if self.base_url == DEFAULT_BASE_URL else self.base_url)
+        )
         if api_key is not None:
             self.api_key = api_key
         else:
@@ -103,6 +112,8 @@ class AmwClient:
             ) from exc
         except urllib.error.URLError as exc:
             raise AmwError(f"Could not reach {url}: {exc.reason}") from exc
+        except ValueError as exc:
+            raise AmwError(f"AMW returned unreadable JSON from {url}") from exc
 
     def health(self) -> dict:
         """Return the public liveness payload. No key needed."""
@@ -147,8 +158,67 @@ class AmwClient:
         idempotency_key: str,
         service_id: str | None = None,
     ) -> dict:
-        """Call a tool through the gateway. Requires an API key."""
-        target = service_id or tool
+        """Call the stateless MCP endpoint. An explicit service_id selects legacy REST.
+
+        Choose the transport before sending anything. A failed response cannot
+        tell us whether the gateway already dispatched the call.
+        """
+        if service_id is not None:
+            return self._invoke_legacy(
+                service_id, tool, arguments, wallet_id, permit_id, idempotency_key
+            )
+
+        # POST /mcp derives the wallet from the key. Supply the permit created
+        # by the caller so the gateway cannot auto-mint a different permit.
+        body = {
+            "jsonrpc": "2.0",
+            "id": idempotency_key,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": arguments,
+                "_meta": {"io.agentmiddleware/permit_id": permit_id},
+            },
+        }
+        response = self._request(
+            "POST",
+            "/mcp",
+            body=body,
+            extra_headers={
+                "Accept": "application/json, text/event-stream",
+                "Idempotency-Key": idempotency_key,
+            },
+        )
+        if (
+            not isinstance(response, dict)
+            or response.get("jsonrpc") != "2.0"
+            or response.get("id") != body["id"]
+        ):
+            raise AmwError("Invalid MCP response or mismatched JSON-RPC request id.")
+        if "error" in response:
+            error = response["error"]
+            if not isinstance(error, dict):
+                raise AmwError("Malformed MCP error response.")
+            raise AmwError(
+                f"MCP error {error.get('code')}: {error.get('message')}", detail=error
+            )
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise AmwError("MCP response contained no tool result.")
+        meta = result.get("_meta")
+        if isinstance(meta, dict) and "io.agentmiddleware/receipt" in meta:
+            result.setdefault("receipt", meta["io.agentmiddleware/receipt"])
+        return result
+
+    def _invoke_legacy(
+        self,
+        service_id: str,
+        tool: str,
+        arguments: dict,
+        wallet_id: str,
+        permit_id: str,
+        idempotency_key: str,
+    ) -> dict:
         body = {
             "name": tool,
             "arguments": arguments,
@@ -158,7 +228,7 @@ class AmwClient:
                 "idempotency_key": idempotency_key,
             },
         }
-        path = f"/mcp/tools/{target}/invoke"
+        path = f"/mcp/tools/{service_id}/invoke"
         return self._request("POST", path, body=body)
 
     def portable_receipt(self, receipt_id: str) -> dict:

@@ -163,3 +163,17 @@ def test_issuer_mismatch(receipt, keys):
     )
     assert not result.ok
     assert "issuer" in result.reason
+
+
+def test_issuer_pin_also_applies_to_key_document(receipt, keys):
+    keys["issuer"] = "https://someone-else.example"
+    result = verify_receipt(receipt, keys, expected_issuer=receipt["issuer"])
+    assert not result.ok
+    assert "issuer" in result.reason
+
+
+def test_envelope_receipt_id_must_match_signed_id(receipt, keys):
+    receipt["receipt_id"] += "-changed"
+    result = verify_receipt(receipt, keys)
+    assert not result.ok
+    assert "receipt_id" in result.reason

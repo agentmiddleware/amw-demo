@@ -89,7 +89,78 @@ def test_create_permit_request_shape(captured):
     assert len(captured) == 1
 
 
+def test_hosted_origin_and_issuer_are_configured_separately(monkeypatch):
+    monkeypatch.delenv("AMW_BASE_URL", raising=False)
+    monkeypatch.delenv("AMW_EXPECTED_ISSUER", raising=False)
+    client = AmwClient()
+    assert client.base_url == "https://api.agentmiddleware.dev"
+    assert client.expected_issuer == "https://api.thisisatest.tech"
+    monkeypatch.setenv("AMW_BASE_URL", "https://x.example/")
+    assert AmwClient().expected_issuer == "https://x.example"
+    monkeypatch.setenv("AMW_EXPECTED_ISSUER", client.expected_issuer)
+    assert AmwClient().base_url == "https://x.example"
+    assert AmwClient().expected_issuer == client.expected_issuer
+
+
 def test_invoke_request_shape(captured):
+    client = AmwClient(base_url="https://x.example", api_key="k123")
+
+    def handler(request):
+        assert request.full_url == "https://x.example/mcp"
+        assert request.get_method() == "POST"
+        assert request.get_header("Idempotency-key") == "key-1"
+        assert request.get_header("X-api-key") == "k123"
+        assert request.get_header("Content-type") == "application/json"
+        assert request.get_header("Accept") == "application/json, text/event-stream"
+        assert _request_json(request) == {
+            "jsonrpc": "2.0",
+            "id": "key-1",
+            "method": "tools/call",
+            "params": {
+                "name": "partner.echo",
+                "arguments": {"message": "hi"},
+                "_meta": {"io.agentmiddleware/permit_id": "permit-1"},
+            },
+        }
+        meta = {"io.agentmiddleware/receipt": {"receipt_id": "rcpt-1"}}
+        return FakeResponse(
+            {"jsonrpc": "2.0", "id": "key-1", "result": {"_meta": meta}}
+        )
+
+    client_module.urllib.request.urlopen.handler = handler
+    out = client.invoke("partner.echo", {"message": "hi"}, "w-1", "permit-1", "key-1")
+    assert extract_receipt_id(out) == "rcpt-1"
+    assert len(captured) == 1
+
+
+@pytest.mark.parametrize(
+    "response,reason",
+    [
+        ({"id": "wrong-id", "result": {}}, "mismatched"),
+        ({"id": "key-1", "result": None}, "no tool result"),
+        ({"id": "key-1", "error": None}, "Malformed"),
+        (
+            {
+                "id": "key-1",
+                "error": {"code": -32603, "message": "idempotency_key_reused"},
+            },
+            "idempotency_key_reused",
+        ),
+    ],
+)
+def test_invalid_rpc_response_never_reissues_or_switches_transport(
+    captured, response, reason
+):
+    client = AmwClient(base_url="https://x.example", api_key="k123")
+    client_module.urllib.request.urlopen.handler = lambda _: FakeResponse(
+        {"jsonrpc": "2.0", **response}
+    )
+    with pytest.raises(AmwError, match=reason):
+        client.invoke("partner.echo", {"message": "hi"}, "w-1", "permit-1", "key-1")
+    assert [call.full_url for call in captured] == ["https://x.example/mcp"]
+
+
+def test_explicit_legacy_request_shape(captured):
     client = AmwClient(base_url="https://x.example", api_key="k123")
 
     def handler(request):
@@ -108,7 +179,12 @@ def test_invoke_request_shape(captured):
     client_module.urllib.request.urlopen.handler = handler
     try:
         out = client.invoke(
-            "partner.echo", {"message": "hi"}, "w-1", "permit-1", "key-1"
+            "partner.echo",
+            {"message": "hi"},
+            "w-1",
+            "permit-1",
+            "key-1",
+            service_id="partner.echo",
         )
     finally:
         del client_module.urllib.request.urlopen.handler
