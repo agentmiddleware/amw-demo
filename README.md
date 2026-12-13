@@ -45,17 +45,25 @@ export AMW_WALLET_ID='<your wallet id>'
 python examples/permit_echo_retry.py
 ```
 
-You can also verify any receipt file directly:
+To verify a receipt with a plain Ed25519 signature, run the following command.
+For a tagged `Ed25519-sha256-envelope` signature, use the
+[standalone verifier](https://www.agentmiddleware.dev/proof/).
 
 ```bash
-python -m amw_demo verify receipt.json --keys trust-keys.json [--issuer URL]
+python -m amw_demo verify receipt.json --keys trust-keys.json
 ```
 
 After `pip install -e .` the `amw-demo` console script is installed, so
 `amw-demo verify receipt.json --keys trust-keys.json` works the same way.
 
-Exit code 0 means verified, 1 means signature invalid, 2 means it cannot
-be determined (for example an unknown key id or an unreadable file).
+Add `--issuer URL` to check the receipt and key document against the issuer
+you expect. The command returns one of three exit codes.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The signature and requested checks passed. |
+| 1 | The signature is invalid or the receipt does not match the expected data. |
+| 2 | Verification was inconclusive. Check for an unknown or disabled key, unsupported format, or malformed or unreadable input. |
 
 ## What the full loop example proves, and what it does not
 
@@ -88,8 +96,13 @@ The demo sends requests to `https://api.agentmiddleware.dev`. Its default
 transport uses the gateway's stateless `POST /mcp` endpoint. Both
 `tools/call` requests send the same `Idempotency-Key` header, arguments and
 explicit permit ID in `params._meta["io.agentmiddleware/permit_id"]`.
-The wallet comes from the API key. The example stops on any error and
-never switches transports or resends a failed call.
+The wallet comes from the API key. Before retrying, the example checks
+that the first receipt reports success for the expected wallet, permit,
+tool and request hash. It checks the same fields and the receipt ID in the
+signed portable receipt. The client uses a 60 second socket timeout.
+An interrupted connection may leave the outcome unknown. Reconcile the
+call before starting another run. The example never switches transports
+or resends a failed call.
 
 The hosted gateway currently labels receipts and key documents with
 `https://api.thisisatest.tech`. The demo checks both labels against that

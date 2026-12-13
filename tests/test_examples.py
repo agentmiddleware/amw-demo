@@ -47,14 +47,20 @@ def test_cli_verify_bad_signature_is_1(tmp_path):
     assert cli_main(["verify", bad, "--keys", KEYS]) == 1
 
 
-def test_cli_verify_unknown_kid_is_2(tmp_path):
+def test_cli_verify_unknown_kid_is_2(tmp_path, local_echo):
+    keys = tmp_path / "keys.json"
+    keys.write_text(json.dumps(local_echo["trust_keys"]), encoding="utf-8")
+    assert cli_main(["verify", RECEIPT, "--keys", str(keys)]) == 2
+
+
+def test_cli_verify_envelope_kid_mismatch_is_1(tmp_path, local_echo):
     bad = os.path.join(str(tmp_path), "receipt.json")
     with open(RECEIPT, encoding="utf-8") as handle:
         data = json.load(handle)
-    data["kid"] = "no-such-key"
+    data["kid"] = local_echo["portable"]["kid"]
     with open(bad, "w", encoding="utf-8") as handle:
         json.dump(data, handle)
-    assert cli_main(["verify", bad, "--keys", KEYS]) == 2
+    assert cli_main(["verify", bad, "--keys", KEYS]) == 1
 
 
 def test_cli_verify_missing_file_is_2():
@@ -268,6 +274,54 @@ def test_mcp_demo_replays_and_verifies_with_separate_issuer(local_echo):
         ]
         assert server.calls[1] == server.calls[2]
         assert server.calls[1][1]["params"] == local_echo["mcp"]["request"]["params"]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "conflicting_receipts",
+        "uncertain_metadata",
+        "malformed_flag",
+        "missing_outcome",
+        "permit_id",
+        "wallet_id",
+        "request_hash",
+    ],
+)
+def test_ambiguous_first_result_stops_before_replay(local_echo, fault):
+    result = local_echo["mcp"]["response"]["result"]
+    meta = result["_meta"]
+    if fault == "conflicting_receipts":
+        meta["io.agentmiddleware/receipt"] = local_echo["new_key"]["response"]["result"][
+            "receipt"
+        ]
+    elif fault == "uncertain_metadata":
+        meta["outcome"] = "delivery_uncertain"
+    elif fault == "malformed_flag":
+        result["isError"] = "true"
+    else:
+        # Keep the two receipt locations consistent to isolate call matching.
+        if fault == "missing_outcome":
+            del result["receipt"]["outcome"]
+        else:
+            result["receipt"][fault] = local_echo["legacy"]["response"]["receipt"][fault]
+        meta["io.agentmiddleware/receipt"] = result["receipt"]
+    routes = {
+        "/v1/permits": (200, local_echo["permit"]["response"]),
+        "/mcp": (200, {"result": result}),
+    }
+    with ScriptServer(routes) as server:
+        proc = _run_permit_script(
+            {
+                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
+                "AMW_BASE_URL": server.base_url,
+            }
+        )
+        assert [path for path, _ in server.calls] == ["/v1/permits", "/mcp"]
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    assert "Verified receipt" not in proc.stdout
 
 
 @pytest.mark.parametrize("status", [404, 421])

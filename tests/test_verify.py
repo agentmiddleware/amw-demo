@@ -56,13 +56,20 @@ def test_flipped_signature_byte_fails(receipt, keys):
     assert not result.ok
 
 
-def test_wrong_kid_is_undetermined(receipt, keys):
-    bad = copy.deepcopy(receipt)
-    bad["kid"] = "no-such-key"
-    result = verify_receipt(bad, keys)
+def test_unknown_signed_kid_is_undetermined(receipt, local_echo):
+    result = verify_receipt(receipt, local_echo["trust_keys"])
     assert not result.ok
+    assert result.undetermined
     assert "unknown kid" in result.reason
     assert "not in trust keys document" in result.reason
+
+
+def test_wrong_envelope_kid_is_a_mismatch(receipt, keys, local_echo):
+    receipt["kid"] = local_echo["portable"]["kid"]
+    result = verify_receipt(receipt, keys)
+    assert not result.ok
+    assert not result.undetermined
+    assert "key id mismatch" in result.reason
 
 
 def test_disabled_key_refused(receipt, keys):
@@ -177,3 +184,36 @@ def test_envelope_receipt_id_must_match_signed_id(receipt, keys):
     result = verify_receipt(receipt, keys)
     assert not result.ok
     assert "receipt_id" in result.reason
+
+
+def test_explicit_null_receipt_id_disagrees_with_signed_id(receipt, keys):
+    expected_id = receipt.pop("receipt_id")
+    signed_only = verify_receipt(receipt, keys)
+    assert signed_only.ok and signed_only.receipt_id == expected_id
+    receipt["receipt_id"] = None
+    result = verify_receipt(receipt, keys)
+    assert not result.ok and not result.undetermined
+    assert "receipt_id" in result.reason
+
+
+@pytest.mark.parametrize(
+    "field", ["receipt_id", "wallet_id", "permit_id", "tool", "outcome", "request_hash"]
+)
+def test_valid_signature_must_match_expected_call(local_echo, field):
+    bundle = local_echo["portable"]
+    keys = local_echo["trust_keys"]
+    # A genuine signed receipt must not validate as proof of another operation.
+    expected = local_echo["legacy"]["response"]["receipt"].copy()
+    expected["tool"] = local_echo["mcp"]["request"]["method"]
+    expected["outcome"] = "delivery_uncertain"
+    assert verify_receipt(bundle, keys).ok
+    result = verify_receipt(bundle, keys, expected_claims={field: expected[field]})
+    assert not result.ok
+    assert field in result.reason
+
+
+def test_malformed_key_document_returns_failure(receipt, keys):
+    keys["keys"] = None
+    result = verify_receipt(receipt, keys)
+    assert not result.ok
+    assert "cannot determine" in result.reason

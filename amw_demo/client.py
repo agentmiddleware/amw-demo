@@ -7,12 +7,15 @@ API key read from the AMW_API_KEY environment variable.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
 import urllib.request
 
 DEFAULT_BASE_URL = "https://api.agentmiddleware.dev"
+# Allow for the gateway's own connection and call timeouts.
+SOCKET_TIMEOUT_SECONDS = 60
 # The hosted issuer label can migrate separately from the HTTP origin.
 # Never learn the expected value from a response we are about to check.
 HOSTED_ISSUER = "https://api.thisisatest.tech"
@@ -38,13 +41,14 @@ def _auth_headers(api_key: str | None) -> dict:
     return {"X-API-Key": api_key}
 
 
-def _read_json_response(response) -> dict | list:
+def _read_json_response(response) -> dict:
     raw = response.read()
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
-    if not raw:
-        return {}
-    return json.loads(raw)
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise AmwError("Expected a JSON object from AMW.")
+    return payload
 
 
 def _friendly_message(status: int, detail, url: str) -> str:
@@ -84,7 +88,7 @@ class AmwClient:
         path: str,
         body: dict | None = None,
         extra_headers: dict | None = None,
-    ):
+    ) -> dict:
         url = f"{self.base_url}{path}"
         data = None
         headers = {"Accept": "application/json"}
@@ -96,13 +100,15 @@ class AmwClient:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request) as response:
+            with urllib.request.urlopen(
+                request, timeout=SOCKET_TIMEOUT_SECONDS
+            ) as response:
                 return _read_json_response(response)
         except urllib.error.HTTPError as exc:
             try:
                 raw = exc.read()
                 payload = json.loads(raw.decode("utf-8")) if raw else None
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, OSError, http.client.HTTPException):
                 payload = None
             detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
             raise AmwError(
@@ -110,8 +116,10 @@ class AmwClient:
                 status=exc.code,
                 detail=detail,
             ) from exc
-        except urllib.error.URLError as exc:
-            raise AmwError(f"Could not reach {url}: {exc.reason}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise AmwError(
+                f"Connection interrupted or timed out during {method} {path}."
+            ) from exc
         except ValueError as exc:
             raise AmwError(f"AMW returned unreadable JSON from {url}") from exc
 
@@ -197,7 +205,12 @@ class AmwClient:
             raise AmwError("Invalid MCP response or mismatched JSON-RPC request id.")
         if "error" in response:
             error = response["error"]
-            if not isinstance(error, dict):
+            if (
+                "result" in response
+                or not isinstance(error, dict)
+                or type(error.get("code")) is not int
+                or not isinstance(error.get("message"), str)
+            ):
                 raise AmwError("Malformed MCP error response.")
             raise AmwError(
                 f"MCP error {error.get('code')}: {error.get('message')}", detail=error
@@ -205,9 +218,22 @@ class AmwClient:
         result = response.get("result")
         if not isinstance(result, dict):
             raise AmwError("MCP response contained no tool result.")
-        meta = result.get("_meta")
-        if isinstance(meta, dict) and "io.agentmiddleware/receipt" in meta:
-            result.setdefault("receipt", meta["io.agentmiddleware/receipt"])
+        if not isinstance(result.get("isError", False), bool):
+            raise AmwError("Malformed MCP isError flag.")
+        meta = result.get("_meta", {})
+        if not isinstance(meta, dict):
+            raise AmwError("Malformed MCP metadata.")
+        if "io.agentmiddleware/receipt" in meta:
+            receipt = meta["io.agentmiddleware/receipt"]
+            if not isinstance(receipt, dict) or result.get("receipt", receipt) != receipt:
+                raise AmwError("Invalid or conflicting MCP receipts.")
+            result["receipt"] = receipt
+        if (
+            "outcome" in meta
+            and isinstance(result.get("receipt"), dict)
+            and meta["outcome"] != result["receipt"].get("outcome")
+        ):
+            raise AmwError("Conflicting MCP outcomes.")
         return result
 
     def _invoke_legacy(

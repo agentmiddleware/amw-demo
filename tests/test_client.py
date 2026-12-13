@@ -1,5 +1,6 @@
 """Offline tests for the client: request shapes, headers, receipt-id lookup."""
 
+import http.client
 import io
 import json
 import secrets
@@ -160,6 +161,36 @@ def test_invalid_rpc_response_never_reissues_or_switches_transport(
     with pytest.raises(AmwError, match=reason):
         client.invoke("partner.echo", {"message": "hi"}, "w-1", "permit-1", "key-1")
     assert [call.full_url for call in captured] == ["https://x.example/mcp"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError(), http.client.RemoteDisconnected(), http.client.IncompleteRead(b"")],
+)
+def test_interrupted_response_is_bounded_and_not_retried(monkeypatch, local_echo, failure):
+    attempts = []
+
+    class Interrupted(FakeResponse):
+        def read(self):
+            raise failure
+
+    def open_once(request, *, timeout):
+        attempts.append(request.full_url)
+        assert 0 < timeout <= 60
+        return Interrupted(None)
+
+    monkeypatch.setattr(client_module.urllib.request, "urlopen", open_once)
+    request = local_echo["mcp"]["request"]
+    client = AmwClient(base_url="https://x.example", api_key="")
+    with pytest.raises(AmwError, match="interrupted or timed out"):
+        client.invoke(
+            "partner.echo",
+            request["params"]["arguments"],
+            local_echo["permit"]["request"]["subject_wallet_id"],
+            local_echo["permit"]["response"]["permit_id"],
+            request["id"],
+        )
+    assert attempts == ["https://x.example/mcp"]
 
 
 def test_explicit_legacy_request_shape(captured, local_echo):
