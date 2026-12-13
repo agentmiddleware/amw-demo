@@ -20,12 +20,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     try:
         receipt = _load_json(args.receipt)
-    except (OSError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
         print(f"Cannot read receipt file: {exc}", file=sys.stderr)
         return 2
     try:
         keys = _load_json(args.keys)
-    except (OSError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
         print(f"Cannot read trust keys file: {exc}", file=sys.stderr)
         return 2
     result = verify_receipt(receipt, keys, expected_issuer=args.issuer)
@@ -36,11 +36,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
         return 0
     print(f"Verification failed: {result.reason}", file=sys.stderr)
-    if result.reason.startswith("cannot determine") or "Cannot read" in result.reason:
-        return 2
-    if result.reason.startswith("unknown kid") or "missing field" in result.reason:
-        return 2
-    return 1
+    return 2 if result.undetermined else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
