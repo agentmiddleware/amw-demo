@@ -27,3 +27,14 @@ jobs:
         run: ruff check .
       - name: Test
         run: pytest -q
+
+  windows-recovery:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e '.[dev]'
+      - name: Exercise native operation publication and recovery
+        run: python -m pytest -q tests/test_examples.py -k "interrupted_setup or interrupted_permit or lost_call or resume_rejects or resume_fails"

@@ -68,7 +68,10 @@ you expect. The command returns one of three exit codes.
 
 ## Recover an interrupted run
 
-Use a private directory on a local filesystem that supports hard links.
+Use a private directory on a local filesystem. On Windows the demo uses
+a write through move. On POSIX it requires hard links and directory sync.
+Recovery depends on the filesystem honoring those operations. A lost or
+damaged drive still requires reconciliation with the provider.
 The demo publishes the file only after it has saved both keys. If setup
 stops before the file appears, no request has been made by that setup.
 Keep any existing file and use it for recovery.

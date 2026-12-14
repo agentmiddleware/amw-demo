@@ -619,3 +619,22 @@ def test_interrupted_setup_never_publishes_partial_operation(tmp_path, monkeypat
         pytest.fail("new operation replaced a saved file")
     with journal.operation(path, resume=True, scope={}) as (_, resumed):
         assert dict(resumed) == dict(saved)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory sync")
+def test_directory_sync_failure_blocks_start_and_resume(tmp_path, monkeypatch):
+    from amw_demo.operation import operation
+
+    def fail_sync(fd):
+        raise OSError("directory sync failed")
+
+    file = tmp_path / "op.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_sync)
+        for resume in (False, True):
+            with pytest.raises(OSError, match="directory sync failed"), operation(
+                file, resume=resume, scope={}
+            ):
+                pytest.fail("a request could start before sync")
+    with operation(file, resume=True, scope={}) as (_, plan):
+        assert not plan["sent"]

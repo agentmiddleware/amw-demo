@@ -41,6 +41,19 @@ def _initialize(db: sqlite3.Connection, context: str) -> None:
     db.commit()
 
 
+def _publish_windows(staged: Path, path: Path) -> None:
+    """Same-volume write-through move. Never set MOVEFILE_REPLACE_EXISTING."""
+    import ctypes
+    from ctypes import wintypes
+
+    move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+    move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move.restype = wintypes.BOOL
+    movefile_write_through = 0x8
+    if not move(str(staged), str(path), movefile_write_through):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _publish(path: Path, context: str) -> None:
     """Publish only a closed, committed database, without replacing a winner."""
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".amw-") as folder:
@@ -49,14 +62,11 @@ def _publish(path: Path, context: str) -> None:
         with closing(sqlite3.connect(staged)) as db:
             db.execute("PRAGMA synchronous=EXTRA")
             _initialize(db, context)
-        # Same filesystem. The hard link is atomic and fails if path exists.
-        os.link(staged, path)
-        if os.name == "posix":
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+        if os.name == "nt":
+            _publish_windows(staged, path)
+        else:
+            # Same filesystem. The hard link is atomic and fails if path exists.
+            os.link(staged, path)
 
 
 @contextmanager
@@ -68,6 +78,14 @@ def operation(path: Path | None, *, resume: bool, scope: dict):
     if path is not None:
         if not resume:
             _publish(path, context)
+        if os.name == "posix":
+            # A resume can race a publisher or follow a failed flush. Require
+            # the directory entry to be durable before either caller proceeds.
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         database = path.absolute().as_uri() + "?mode=rw"
 
     with closing(sqlite3.connect(database, uri=True, timeout=0)) as db:
