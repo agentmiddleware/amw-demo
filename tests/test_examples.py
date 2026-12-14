@@ -638,3 +638,27 @@ def test_directory_sync_failure_blocks_start_and_resume(tmp_path, monkeypatch):
                 pytest.fail("a request could start before sync")
     with operation(file, resume=True, scope={}) as (_, plan):
         assert not plan["sent"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory sync")
+def test_resume_cannot_use_a_file_published_after_sync(tmp_path, monkeypatch):
+    from amw_demo import operation as journal
+
+    path = tmp_path / "late.db"
+    waiting = tmp_path / "waiting.db"
+    with journal.operation(waiting, resume=False, scope={}):
+        pass
+
+    sync = os.fsync
+
+    def publish_after_flush(fd):
+        sync(fd)
+        if not path.exists():
+            os.link(waiting, path)
+
+    monkeypatch.setattr(os, "fsync", publish_after_flush)
+    with pytest.raises(sqlite3.OperationalError), journal.operation(
+        path, resume=True, scope={}
+    ):
+        pytest.fail("resume accepted a record published after its last directory sync")
+    assert not path.exists()

@@ -78,14 +78,6 @@ def operation(path: Path | None, *, resume: bool, scope: dict):
     if path is not None:
         if not resume:
             _publish(path, context)
-        if os.name == "posix":
-            # A resume can race a publisher or follow a failed flush. Require
-            # the directory entry to be durable before either caller proceeds.
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
         database = path.absolute().as_uri() + "?mode=rw"
 
     with closing(sqlite3.connect(database, uri=True, timeout=0)) as db:
@@ -108,6 +100,15 @@ def operation(path: Path | None, *, resume: bool, scope: dict):
             or (row["receipt_id"] is not None and not valid_id(row["receipt_id"]))
         ):
             raise OperationError("Invalid operation record.")
+        if path is not None and os.name == "posix":
+            # Open and lock the actual record first. A resume that starts
+            # before publication must never sync an empty directory and
+            # then proceed with a database that appeared after the sync.
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         yield db, row
 
 
