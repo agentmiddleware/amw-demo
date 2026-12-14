@@ -9,17 +9,20 @@ gateway does. A local gateway started with the agent-middleware quickstart
 does not, so use its own walkthrough instead (see "Running against a local
 gateway" in the README).
 
-Makes at most 2 invoke calls per run.
+Makes at most 2 invoke calls per run. Use --new FILE to record an operation
+and --resume FILE to recover it after interruption.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime
 import hashlib
 import json
 import os
+import sqlite3
 import sys
-import uuid
+from pathlib import Path
 
 TOOL = "partner.echo"
 LOCAL_QUICKSTART_URL = (
@@ -162,7 +165,62 @@ def _tool_not_found_exit(base_url: str) -> int:
     return 1
 
 
+def _recover(client, permit_id, expected, saved_id, db):
+    from amw_demo.operation import OperationError, save_receipt, valid_id
+
+    print(f"Checking permit {permit_id} without sending another call.")
+    page = client.permit_receipts(permit_id)
+    rows = page.get("receipts")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 1
+        or type(page.get("total")) is not int
+        or page["total"] != 1
+        or page.get("has_more") is not False
+        or not isinstance(rows[0], dict)
+    ):
+        raise OperationError("Missing or ambiguous receipt. Reconcile with the operator.")
+    receipt = rows[0]
+    receipt_id = receipt.get("receipt_id")
+    if receipt.get("outcome") == "delivery_uncertain":
+        raise OperationError("delivery_uncertain. Reconcile with the upstream tool.")
+    if (
+        not valid_id(receipt_id)
+        or (saved_id is not None and receipt_id != saved_id)
+        or any(receipt.get(k) != v for k, v in expected.items())
+    ):
+        raise OperationError("No matching success receipt. Reconcile with the operator.")
+    status = _verify(client, receipt_id, expected)
+    if status == 0 and saved_id is None:
+        save_receipt(db, receipt_id)
+    return status
+
+
+def _verify(client, receipt_id, expected):
+    from amw_demo.verify import verify_receipt
+
+    print("4. Fetching the portable receipt and verifying it offline ...")
+    portable = client.portable_receipt(receipt_id)
+    keys = client.trust_keys()
+    result = verify_receipt(
+        portable,
+        keys,
+        expected_issuer=client.expected_issuer,
+        expected_claims={**expected, "receipt_id": receipt_id},
+    )
+    if not result.ok:
+        print(f"   Receipt verification failed: {result.reason}", file=sys.stderr)
+        return 1
+    print(f"   Verified receipt {result.receipt_id} offline (kid {result.kid}).")
+    return 0
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run or recover one AMW echo demo.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--new", type=Path, metavar="FILE", help="start a new operation")
+    mode.add_argument("--resume", type=Path, metavar="FILE", help="recover an operation")
+    args = parser.parse_args()
     api_key = _env("AMW_API_KEY")
     wallet_id = _env("AMW_WALLET_ID")
     if not api_key or not wallet_id:
@@ -178,37 +236,75 @@ def main() -> int:
     if transport not in {"mcp", "legacy-rest"}:
         print("AMW_TRANSPORT must be mcp or legacy-rest.", file=sys.stderr)
         return 2
-    service_id = TOOL if transport == "legacy-rest" else None
-
-    from amw_demo.client import AmwClient, AmwError, extract_receipt_id
-    from amw_demo.verify import verify_receipt
+    from amw_demo.client import AmwClient
+    from amw_demo.operation import OperationError, operation
 
     client = AmwClient()
-    expires_at = (
-        datetime.datetime.now(datetime.timezone.utc)
-        + datetime.timedelta(minutes=15)
-    ).isoformat()
+    arguments = {"message": "hello from the AMW demo"}
+    permit = {
+        "issuer_wallet_id": issuer_wallet_id,
+        "subject_wallet_id": wallet_id,
+        "max_credits": "5",
+        "allowed_tools": [TOOL],
+        "scopes": [f"tool:{TOOL}:invoke", "billing:charge"],
+    }
+    scope = {
+        "version": 1,
+        "url": client.base_url,
+        "issuer": client.expected_issuer,
+        "transport": transport,
+        "permit": permit,
+        "arguments": arguments,
+    }
+    path = args.new or args.resume
+    try:
+        with operation(path, resume=args.resume is not None, scope=scope) as (db, plan):
+            status = _run(client, transport, permit, arguments, db, plan)
+    except FileExistsError:
+        print("Operation file already exists. Use --resume FILE.", file=sys.stderr)
+        return 2
+    except (sqlite3.Error, OSError, OperationError) as exc:
+        print(f"Cannot continue this operation: {exc}", file=sys.stderr)
+        status = 1
+    if status and path is not None and path.exists():
+        print("Keep this file. Use --resume FILE, never a fresh key.", file=sys.stderr)
+    return status
 
+
+def _run(client, transport, permit_request, arguments, db, plan):
+    from amw_demo.client import AmwError, extract_receipt_id
+    from amw_demo.operation import OperationError, claim_call, save_receipt
+
+    wallet_id = permit_request["subject_wallet_id"]
+    service_id = TOOL if transport == "legacy-rest" else None
+    idempotency_key = plan["request_key"]
+    permit_id = plan["permit_id"]
     calling_tool = False
     try:
-        print(f"1. Creating a temporary permit scoped to {TOOL} with a small budget ...")
-        permit = client.create_permit(
-            issuer_wallet_id=issuer_wallet_id,
-            subject_wallet_id=wallet_id,
-            max_credits="5",
-            expires_at=expires_at,
-            allowed_tools=[TOOL],
-            scopes=[f"tool:{TOOL}:invoke", "billing:charge"],
-            idempotency_key=str(uuid.uuid4()),
-        )
-        permit_id = permit.get("permit_id")
-        if not isinstance(permit_id, str) or not permit_id.strip():
-            print("Permit creation returned no valid permit_id.", file=sys.stderr)
-            return 1
+        if plan["sent"]:
+            expected = _expected_claims(wallet_id, permit_id, arguments)
+            return _recover(client, permit_id, expected, plan["receipt_id"], db)
+
+        expires_at = plan["expires_at"]
+        try:
+            expired = datetime.datetime.fromisoformat(expires_at) <= datetime.datetime.now(
+                datetime.timezone.utc
+            )
+        except (TypeError, ValueError) as exc:
+            raise OperationError("Invalid permit expiry.") from exc
+        if expired:
+            raise OperationError("Permit window expired. Reconcile before starting over.")
+        if permit_id is None:
+            print(f"1. Creating a temporary permit scoped to {TOOL} with a small budget ...")
+            permit = client.create_permit(
+                **permit_request,
+                expires_at=expires_at,
+                idempotency_key=plan["permit_key"],
+            )
+            permit_id = permit.get("permit_id")
+        claim_call(db, permit_id)
         print(f"   Permit {permit_id} issued, expires {expires_at}.")
 
-        idempotency_key = str(uuid.uuid4())
-        arguments = {"message": "hello from the AMW demo"}
         expected = _expected_claims(wallet_id, permit_id, arguments)
         print(
             f"2. Calling {TOOL} through the gateway "
@@ -223,6 +319,7 @@ def main() -> int:
         if failed is not None:
             return failed
         first_id = extract_receipt_id(first)
+        save_receipt(db, first_id)
         print(f"   Echoed result: {first.get('structuredContent', first.get('content'))}")
         print(f"   Receipt id: {first_id}")
 
@@ -249,20 +346,7 @@ def main() -> int:
             "instead of dispatching again."
         )
 
-        print("4. Fetching the portable receipt and verifying it offline ...")
-        portable = client.portable_receipt(first_id)
-        keys = client.trust_keys()
-        result = verify_receipt(
-            portable,
-            keys,
-            expected_issuer=client.expected_issuer,
-            expected_claims={**expected, "receipt_id": first_id},
-        )
-        if not result.ok:
-            print(f"   Receipt verification failed: {result.reason}", file=sys.stderr)
-            return 1
-        print(f"   Verified receipt {result.receipt_id} offline (kid {result.kid}).")
-        return 0
+        return _verify(client, first_id, expected)
     except AmwError as exc:
         if calling_tool:
             if exc.status == 404 and transport == "mcp":
