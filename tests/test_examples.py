@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -142,6 +143,7 @@ class ScriptServer:
         self.routes = routes
         self.mcp_calls = mcp_calls
         self.calls = []
+        self.post_keys = []
         self._server = None
 
     def __enter__(self):
@@ -169,6 +171,7 @@ class ScriptServer:
             def do_POST(self):
                 body = self._read_body()
                 outer.calls.append((self.path, body))
+                outer.post_keys.append(self.headers.get('Idempotency-Key'))
                 if self.path == "/mcp" and outer.mcp_calls is not None:
                     record = outer.mcp_calls.get(self.headers.get("Idempotency-Key"))
                     if record is None or body != record["request"]:
@@ -178,6 +181,10 @@ class ScriptServer:
                     return
                 for prefix, (status, payload) in outer.routes.items():
                     if self.path.startswith(prefix):
+                        if status is None:
+                            # Lose the response after reading the entire request.
+                            self.close_connection = True
+                            return
                         if self.path == "/mcp" and status == 200:
                             payload = {"jsonrpc": "2.0", "id": body["id"], **payload}
                         self._send(payload, status=status)
@@ -194,7 +201,9 @@ class ScriptServer:
 
         self._server = HTTPServer(("127.0.0.1", 0), Handler)
         port = self._server.server_address[1]
-        thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
         thread.start()
         self.base_url = f"http://127.0.0.1:{port}"
         return self
@@ -204,7 +213,7 @@ class ScriptServer:
         self._server.server_close()
 
 
-def _run_permit_script(env_extra):
+def _run_permit_script(env_extra, *options):
     repo_root = os.path.join(os.path.dirname(__file__), "..")
     script = os.path.join(repo_root, "examples", "permit_echo_retry.py")
     env = dict(os.environ)
@@ -213,7 +222,7 @@ def _run_permit_script(env_extra):
     env.pop("AMW_TRANSPORT", None)
     env.update(env_extra)
     return subprocess.run(
-        [sys.executable, script],
+        [sys.executable, script, *options],
         capture_output=True,
         text=True,
         env=env,
@@ -433,3 +442,157 @@ def test_readme_states_full_loop_gateway_requirement():
     section = section.split("\n## ", 1)[0]
     assert "partner.echo" in section
     assert "agent-middleware/blob/main/QUICKSTART.md" in section
+
+
+def _recorded_routes(echo):
+    receipt = echo["mcp"]["response"]["result"]["receipt"]
+    return {
+        "/v1/permits": (201, echo["permit"]["response"]),
+        "/mcp": (200, {"result": echo["mcp"]["response"]["result"]}),
+        "/v1/receipts?": (200, {"receipts": [receipt], "total": 1, "has_more": False}),
+        f"/v1/receipts/{receipt['receipt_id']}/portable": (200, echo["portable"]),
+        "/.well-known/trust-keys.json": (200, echo["trust_keys"]),
+    }
+
+
+def _demo_env(server, echo):
+    return {
+        "AMW_API_KEY": secrets.token_urlsafe(),
+        "AMW_WALLET_ID": echo["permit"]["request"]["subject_wallet_id"],
+        "AMW_BASE_URL": server.base_url,
+        "AMW_EXPECTED_ISSUER": echo["portable"]["issuer"],
+    }
+
+
+def _plan(path):
+    db = sqlite3.connect(path)
+    try:
+        db.row_factory = sqlite3.Row
+        return dict(db.execute("SELECT * FROM operation").fetchone())
+    finally:
+        db.close()
+
+
+def test_interrupted_permit_reuses_original_body_and_both_keys(tmp_path, local_echo):
+    file = tmp_path / "one operation.db"
+    routes = _recorded_routes(local_echo)
+    permit = routes["/v1/permits"]
+    routes["/v1/permits"] = (None, None)
+    with ScriptServer(routes) as server:
+        env = _demo_env(server, local_echo)
+        first = _run_permit_script(env, "--new", file)
+        assert first.returncode == 1
+        assert "--resume" in first.stderr
+        plan = _plan(file)
+        assert plan["permit_id"] is None and not plan["sent"]
+        assert plan["permit_key"] != plan["request_key"]
+        assert _run_permit_script(env, "--new", file).returncode == 2
+        assert len(server.calls) == 1
+        routes["/v1/permits"] = permit
+        recovered = _run_permit_script(env, "--resume", file)
+        assert recovered.returncode == 0, recovered.stderr
+        assert server.calls[0] == server.calls[1]
+        assert server.post_keys == [plan["permit_key"]] * 2 + [plan["request_key"]] * 2
+        assert server.calls[2] == server.calls[3]
+        assert _plan(file)["permit_id"] == permit[1]["permit_id"]
+        assert _plan(file)["receipt_id"] == local_echo["portable"]["receipt_id"]
+        assert env["AMW_API_KEY"].encode() not in file.read_bytes()
+        if os.name == "posix":
+            assert file.stat().st_mode & 0o077 == 0
+
+        # A separate path is an explicit new operation, even with identical arguments.
+        other = tmp_path / "another.db"
+        assert _run_permit_script(env, "--new", other).returncode == 0
+        assert _plan(other)["request_key"] != plan["request_key"]
+        assert _plan(other)["permit_key"] != plan["permit_key"]
+
+
+@pytest.mark.parametrize("transport", ["mcp", "legacy-rest"])
+def test_lost_call_response_resumes_by_lookup_only(transport, tmp_path, local_echo):
+    file = tmp_path / "echo.db"
+    routes = _recorded_routes(local_echo)
+    routes["/mcp"] = (None, None)
+    page = routes["/v1/receipts?"][1]
+    receipt = page["receipts"][0]
+    with ScriptServer(routes) as server:
+        env = {**_demo_env(server, local_echo), "AMW_TRANSPORT": transport}
+        assert _run_permit_script(env, "--new", file).returncode == 1
+        plan = _plan(file)
+        assert plan["permit_id"] == receipt["permit_id"] and plan["sent"]
+        path, request = server.calls[1]
+        if transport == "mcp":
+            assert path == "/mcp" and request["id"] == plan["request_key"]
+        else:
+            assert path == "/mcp/tools/partner.echo/invoke"
+            assert request["mcp_context"]["idempotency_key"] == plan["request_key"]
+        for fault in (
+            {**page, "receipts": [], "total": 0},
+            {**page, "has_more": True, "total": 2},
+            {**page, "receipts": [{**receipt, "outcome": "delivery_uncertain"}]},
+            {**page, "receipts": [local_echo["legacy"]["response"]["receipt"]]},
+        ):
+            routes["/v1/receipts?"] = (200, fault)
+            result = _run_permit_script(env, "--resume", file)
+            assert result.returncode == 1
+            assert "Reconcile" in result.stderr
+            assert _plan(file) == plan
+
+        routes["/v1/receipts?"] = (200, page)
+        success = _run_permit_script(env, "--resume", file)
+        assert success.returncode == 0, success.stderr
+        assert f"Verified receipt {receipt['receipt_id']} offline" in success.stdout
+        assert [path for path, _ in server.calls[2:]] == [
+            f"/v1/receipts?permit_id={plan['permit_id']}&limit=2",
+        ] * 5 + [
+            f"/v1/receipts/{receipt['receipt_id']}/portable",
+            "/.well-known/trust-keys.json",
+        ]
+        assert len(server.post_keys) == 2
+        assert _plan(file)["receipt_id"] == receipt["receipt_id"]
+
+
+def test_resume_rejects_wrong_scope_and_changed_receipt(tmp_path, local_echo):
+    file = tmp_path / "echo.db"
+    routes = _recorded_routes(local_echo)
+    with ScriptServer(routes) as server:
+        env = _demo_env(server, local_echo)
+        assert _run_permit_script(env, "--new", file).returncode == 0
+        count = len(server.calls)
+        for changed in (
+            {"AMW_TRANSPORT": "legacy-rest"},
+            {"AMW_BASE_URL": server.base_url + "/other"},
+            {"AMW_EXPECTED_ISSUER": server.base_url},
+            {"AMW_WALLET_ID": local_echo["legacy"]["request"]["mcp_context"]["wallet_id"]},
+        ):
+            result = _run_permit_script({**env, **changed}, "--resume", file)
+            assert result.returncode == 1
+            assert "settings changed" in result.stderr
+        assert len(server.calls) == count
+
+        page = routes["/v1/receipts?"][1]
+        page["receipts"] = [local_echo["new_key"]["response"]["result"]["receipt"]]
+        assert _run_permit_script(env, "--resume", file).returncode == 1
+        assert len(server.calls) == count + 1
+        assert len(server.post_keys) == 3
+
+
+def test_resume_fails_closed_on_missing_corrupt_or_locked_state(tmp_path, local_echo):
+    file = tmp_path / "echo.db"
+    routes = _recorded_routes(local_echo)
+    with ScriptServer(routes) as server:
+        env = _demo_env(server, local_echo)
+        assert _run_permit_script(env, "--resume", file).returncode == 1
+        assert not file.exists()
+        file.write_bytes(b"truncated")
+        assert _run_permit_script(env, "--resume", file).returncode == 1
+        assert not server.calls
+        valid = tmp_path / "locked.db"
+        routes["/v1/permits"] = (None, None)
+        assert _run_permit_script(env, "--new", valid).returncode == 1
+        db = sqlite3.connect(valid)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            assert _run_permit_script(env, "--resume", valid).returncode == 1
+            assert len(server.calls) == 1
+        finally:
+            db.close()

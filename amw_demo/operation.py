@@ -1,0 +1,91 @@
+"""Local write-ahead record for one permit and one demo invocation."""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+
+class OperationError(Exception):
+    """The demo cannot safely continue this operation."""
+
+
+def valid_id(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value))
+
+
+@contextmanager
+def operation(path: Path | None, *, resume: bool, scope: dict):
+    """Lock the plan through permit issuance. Commit before any tool call."""
+    # Hash configuration, including URLs, instead of recording user input.
+    context = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+    database = ":memory:"
+    if path is not None:
+        if not resume:
+            # Never truncate an earlier operation, even with two concurrent starts.
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        database = path.absolute().as_uri() + "?mode=rw"
+
+    with closing(sqlite3.connect(database, uri=True, timeout=0)) as db:
+        db.execute("PRAGMA synchronous=EXTRA")
+        db.row_factory = sqlite3.Row
+        if not resume:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE operation (id INTEGER PRIMARY KEY CHECK(id=1),"
+                " context TEXT NOT NULL, permit_key TEXT NOT NULL,"
+                " request_key TEXT NOT NULL, expires_at TEXT NOT NULL,"
+                " permit_id TEXT, sent INTEGER NOT NULL DEFAULT 0, receipt_id TEXT)"
+            )
+            expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+                minutes=15
+            )
+            db.execute(
+                "INSERT INTO operation(id, context, permit_key, request_key, expires_at)"
+                " VALUES (1, ?, ?, ?, ?)",
+                (context, str(uuid.uuid4()), str(uuid.uuid4()), expiry.isoformat()),
+            )
+            db.commit()
+
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM operation WHERE id=1").fetchone()
+        if row is None or row["context"] != context:
+            raise OperationError("Operation settings changed or the record is empty.")
+        if (
+            not valid_id(row["permit_key"])
+            or not valid_id(row["request_key"])
+            or row["sent"] not in (0, 1)
+            or (row["permit_id"] is not None and not valid_id(row["permit_id"]))
+            or (row["sent"] and not row["permit_id"])
+            or (row["receipt_id"] is not None and not row["sent"])
+            or (row["receipt_id"] is not None and not valid_id(row["receipt_id"]))
+        ):
+            raise OperationError("Invalid operation record.")
+        yield db, row
+
+
+def claim_call(db: sqlite3.Connection, permit_id: str) -> None:
+    """A crash after this commit requires receipt lookup, even before socket I/O."""
+    if not valid_id(permit_id):
+        raise OperationError("Permit creation returned no valid permit_id.")
+    db.execute("UPDATE operation SET permit_id=? WHERE id=1", (permit_id,))
+    db.commit()
+    # Concurrent resumes can race between these two commits. Only one may send.
+    updated = db.execute("UPDATE operation SET sent=1 WHERE id=1 AND sent=0")
+    if updated.rowcount != 1:
+        raise OperationError("Another process already claimed this call.")
+    db.commit()
+
+
+def save_receipt(db: sqlite3.Connection, receipt_id: str) -> None:
+    if not valid_id(receipt_id):
+        raise OperationError("Invalid receipt ID.")
+    db.execute("UPDATE operation SET receipt_id=? WHERE id=1", (receipt_id,))
+    db.commit()

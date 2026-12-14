@@ -12,6 +12,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 
 DEFAULT_BASE_URL = "https://api.agentmiddleware.dev"
 # Allow for the gateway's own connection and call timeouts.
@@ -256,6 +257,11 @@ class AmwClient:
         }
         path = f"/mcp/tools/{service_id}/invoke"
         return self._request("POST", path, body=body)
+
+    def permit_receipts(self, permit_id: str) -> dict:
+        """Look for a completed call without sending another invocation."""
+        query = urlencode({"permit_id": permit_id, "limit": 2})
+        return self._request("GET", f"/v1/receipts?{query}")
 
     def portable_receipt(self, receipt_id: str) -> dict:
         """Fetch the portable receipt bundle. Requires an API key."""

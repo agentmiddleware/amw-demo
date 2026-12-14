@@ -37,7 +37,8 @@ curl -fsS -X POST https://api.agentmiddleware.dev/v1/demo/keys
 
 The response includes `api_key` and `wallet_id`.
 
-Have a key? Run the full loop:
+Have a key? Run the full loop. Each run below starts a separate operation.
+For a run you can recover after interruption, use [a saved operation](#recover-an-interrupted-run) instead.
 
 ```bash
 export AMW_API_KEY='<your key>'
@@ -64,6 +65,48 @@ you expect. The command returns one of three exit codes.
 | 0 | The signature and requested checks passed. |
 | 1 | The signature is invalid or the receipt does not match the expected data. |
 | 2 | Verification was inconclusive. Check for an unknown or disabled key, unsupported format, or malformed or unreadable input. |
+
+## Recover an interrupted run
+
+Choose a fresh file **before the first call**. Keep it in a private local
+directory. With the same environment variables set as above, start once:
+
+```bash
+python examples/permit_echo_retry.py --new echo.amw.db
+```
+
+If interrupted, use that exact file and the same gateway, issuer, wallets,
+API key and transport:
+
+```bash
+python examples/permit_echo_retry.py --resume echo.amw.db
+```
+
+The SQLite file records both idempotency keys and the original permit
+expiry before contacting AMW. It stores a fingerprint of the request
+settings, the returned permit ID, whether a call might have been sent and
+the receipt ID when known. It stores no API key. Keep this file private
+and out of source control. Copying an old snapshot, editing or losing it
+can defeat recovery. A new file or the command without options starts
+a different operation and can incur another charge.
+
+* Before any possible tool call, recovery can repeat an interrupted
+  permit request with the same key, exact expiry and original settings.
+  An expired plan stops. An already recorded permit is reused.
+* Immediately before calling the tool, the demo records that the request
+  may have been sent. From then on, resuming only reads receipts for that
+  permit. It requires a single matching success and verifies the signed
+  wallet, tool, permit, request hash and receipt ID offline. A completed
+  run can also be checked this way.
+* If there is no receipt, more than one receipt, a mismatch, or an
+  uncertain outcome, stop and reconcile with the operator and upstream
+  tool. Even a crash between recording the send and actually making the
+  call takes this conservative path. Missing evidence cannot establish
+  that the action never happened.
+
+This protects one demo run on one machine. For a real workflow, associate
+the saved operation with your durable business ID and make the downstream
+tool deduplicate by that ID too.
 
 ## What the full loop example proves, and what it does not
 
@@ -100,9 +143,9 @@ The wallet comes from the API key. Before retrying, the example checks
 that the first receipt reports success for the expected wallet, permit,
 tool and request hash. It checks the same fields and the receipt ID in the
 signed portable receipt. The client uses a 60 second socket timeout.
-An interrupted connection may leave the outcome unknown. Reconcile the
-call before starting another run. The example never switches transports
-or resends a failed call.
+An interrupted connection may leave the outcome unknown. Resume a saved
+operation or reconcile the call before starting another run. The example
+never switches transports or resends a failed tool call.
 
 The hosted gateway currently labels receipts and key documents with
 `https://api.thisisatest.tech`. The demo checks both labels against that
