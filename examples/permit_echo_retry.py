@@ -266,7 +266,7 @@ def main() -> int:
     except (sqlite3.Error, OSError, OperationError) as exc:
         print(f"Cannot continue this operation: {exc}", file=sys.stderr)
         status = 1
-    if status and path is not None:
+    if status and path is not None and path.exists():
         print("Keep this file. Use --resume FILE, never a fresh key.", file=sys.stderr)
     return status
 

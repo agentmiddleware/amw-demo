@@ -68,6 +68,11 @@ you expect. The command returns one of three exit codes.
 
 ## Recover an interrupted run
 
+Use a private directory on a local filesystem that supports hard links.
+The demo publishes the file only after it has saved both keys. If setup
+stops before the file appears, no request has been made by that setup.
+Keep any existing file and use it for recovery.
+
 Choose a fresh file **before the first call**. Keep it in a private local
 directory. With the same environment variables set as above, start once:
 

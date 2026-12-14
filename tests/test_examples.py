@@ -596,3 +596,26 @@ def test_resume_fails_closed_on_missing_corrupt_or_locked_state(tmp_path, local_
             assert len(server.calls) == 1
         finally:
             db.close()
+
+
+def test_interrupted_setup_never_publishes_partial_operation(tmp_path, monkeypatch):
+    from amw_demo import operation as journal
+
+    path = tmp_path / "run.db"
+
+    def interrupted():
+        # The table exists in the private staging transaction at this point.
+        assert not path.exists()
+        raise InterruptedError("interrupted during initialization")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(journal.uuid, "uuid4", interrupted)
+        with pytest.raises(InterruptedError), journal.operation(path, resume=False, scope={}):
+            pytest.fail("uninitialized operation reached the caller")
+    assert not path.exists()
+    with journal.operation(path, resume=False, scope={}) as (_, saved):
+        assert not saved["sent"]
+    with pytest.raises(FileExistsError), journal.operation(path, resume=False, scope={}):
+        pytest.fail("new operation replaced a saved file")
+    with journal.operation(path, resume=True, scope={}) as (_, resumed):
+        assert dict(resumed) == dict(saved)

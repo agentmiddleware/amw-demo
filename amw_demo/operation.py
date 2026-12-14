@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -21,6 +22,43 @@ def valid_id(value: object) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value))
 
 
+def _initialize(db: sqlite3.Connection, context: str) -> None:
+    db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        "CREATE TABLE operation (id INTEGER PRIMARY KEY CHECK(id=1),"
+        " context TEXT NOT NULL, permit_key TEXT NOT NULL,"
+        " request_key TEXT NOT NULL, expires_at TEXT NOT NULL,"
+        " permit_id TEXT, sent INTEGER NOT NULL DEFAULT 0, receipt_id TEXT)"
+    )
+    expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+        minutes=15
+    )
+    db.execute(
+        "INSERT INTO operation(id, context, permit_key, request_key, expires_at)"
+        " VALUES (1, ?, ?, ?, ?)",
+        (context, str(uuid.uuid4()), str(uuid.uuid4()), expiry.isoformat()),
+    )
+    db.commit()
+
+
+def _publish(path: Path, context: str) -> None:
+    """Publish only a closed, committed database, without replacing a winner."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".amw-") as folder:
+        staged = Path(folder) / "operation.db"
+        os.close(os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        with closing(sqlite3.connect(staged)) as db:
+            db.execute("PRAGMA synchronous=EXTRA")
+            _initialize(db, context)
+        # Same filesystem. The hard link is atomic and fails if path exists.
+        os.link(staged, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+
 @contextmanager
 def operation(path: Path | None, *, resume: bool, scope: dict):
     """Lock the plan through permit issuance. Commit before any tool call."""
@@ -29,30 +67,14 @@ def operation(path: Path | None, *, resume: bool, scope: dict):
     database = ":memory:"
     if path is not None:
         if not resume:
-            # Never truncate an earlier operation, even with two concurrent starts.
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            _publish(path, context)
         database = path.absolute().as_uri() + "?mode=rw"
 
     with closing(sqlite3.connect(database, uri=True, timeout=0)) as db:
         db.execute("PRAGMA synchronous=EXTRA")
         db.row_factory = sqlite3.Row
-        if not resume:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                "CREATE TABLE operation (id INTEGER PRIMARY KEY CHECK(id=1),"
-                " context TEXT NOT NULL, permit_key TEXT NOT NULL,"
-                " request_key TEXT NOT NULL, expires_at TEXT NOT NULL,"
-                " permit_id TEXT, sent INTEGER NOT NULL DEFAULT 0, receipt_id TEXT)"
-            )
-            expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
-                minutes=15
-            )
-            db.execute(
-                "INSERT INTO operation(id, context, permit_key, request_key, expires_at)"
-                " VALUES (1, ?, ?, ?, ?)",
-                (context, str(uuid.uuid4()), str(uuid.uuid4()), expiry.isoformat()),
-            )
-            db.commit()
+        if path is None:
+            _initialize(db, context)
 
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM operation WHERE id=1").fetchone()
