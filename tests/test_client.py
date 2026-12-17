@@ -266,3 +266,15 @@ def test_extract_receipt_id_variants(response, expected):
 def test_extract_receipt_id_missing():
     with pytest.raises(AmwError):
         extract_receipt_id({"content": []})
+
+
+def test_legacy_ambient_key_cannot_start_another_operation(
+    captured, monkeypatch, local_echo
+):
+    # Old examples ignore --resume and --help and call AmwClient() with
+    # a new permit key before sending any invocation.
+    monkeypatch.setenv("AMW_API_KEY", secrets.token_urlsafe())
+    permit = local_echo["permit"]["request"]
+    with pytest.raises(AmwError, match="amw-demo-echo --resume FILE"):
+        AmwClient().create_permit(**permit, idempotency_key=secrets.token_urlsafe())
+    assert not captured

@@ -662,3 +662,82 @@ def test_resume_cannot_use_a_file_published_after_sync(tmp_path, monkeypatch):
     ):
         pytest.fail("resume accepted a record published after its last directory sync")
     assert not path.exists()
+
+
+def test_installed_echo_requires_mode_and_recovers_lost_call(tmp_path, local_echo):
+    """Use both installed entry points from outside the checkout."""
+    import sysconfig
+    from importlib.metadata import version
+    from pathlib import Path
+
+    console = Path(sysconfig.get_path("scripts")) / (
+        "amw-demo-echo.exe" if os.name == "nt" else "amw-demo-echo"
+    )
+    module = [sys.executable, "-I", "-m", "amw_demo.echo"]
+    file = tmp_path / "saved operation.db"
+    routes = _recorded_routes(local_echo)
+    routes["/mcp"] = (None, None)
+    with ScriptServer(routes) as server:
+        env = {**os.environ, **_demo_env(server, local_echo)}
+        for name in ("AMW_ISSUER_WALLET_ID", "AMW_TRANSPORT", "PYTHONPATH"):
+            env.pop(name, None)
+
+        def run(*args):
+            return subprocess.run(
+                args,
+                env=env,
+                cwd=tmp_path,
+                timeout=30,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        assert (
+            run(console, "--version").stdout.strip()
+            == f"amw-demo-echo {version('amw-demo')}"
+        )
+        assert run(console, "--help").returncode == 0
+        assert run(console).returncode == 2
+        assert run(console, "--ne", file).returncode == 2
+        assert run(console, "--new", file, "--resume", file).returncode == 2
+        assert run(console, "--resume", file).returncode == 1
+        assert not file.exists() and not server.calls
+
+        first = run(console, "--new", file)
+        assert first.returncode == 1, first.stderr
+        assert "amw-demo-echo --resume" in first.stderr
+        plan = _plan(file)
+        assert plan["sent"] and plan["receipt_id"] is None
+        assert [path for path, _ in server.calls] == ["/v1/permits", "/mcp"]
+
+        for command in ([console], module):
+            recovered = run(*command, "--resume", file)
+            assert recovered.returncode == 0, recovered.stderr
+            assert (
+                f"Verified receipt {local_echo['portable']['receipt_id']}"
+                in recovered.stdout
+            )
+            assert server.post_keys == [plan["permit_key"], plan["request_key"]]
+
+
+def test_new_launcher_without_supporting_package_stops_before_sending(
+    tmp_path, local_echo
+):
+    script = os.path.join(
+        os.path.dirname(__file__), "..", "examples", "permit_echo_retry.py"
+    )
+    with ScriptServer(_recorded_routes(local_echo)) as server:
+        missing = subprocess.run(
+            [sys.executable, "-I", "-S", script, "--resume", tmp_path / "saved.db"],
+            cwd=tmp_path,
+            env={**os.environ, **_demo_env(server, local_echo)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert missing.returncode != 0
+        assert "Install amw-demo" in missing.stderr
+        assert "Traceback" not in missing.stderr
+        assert not server.calls

@@ -11,8 +11,14 @@ git clone https://github.com/agentmiddleware/amw-demo.git
 cd amw-demo
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+python -m pip install .
+amw-demo-echo --version
 ```
+
+Check that the command reports 0.2.0 or newer before setting credentials.
+If the command is missing, stop and check your environment. Older copies
+of `examples/permit_echo_retry.py` can start a new call even when passed
+`--help` or `--resume`. Never use an old script to check the version.
 
 No key needed, verify the published receipt:
 
@@ -37,13 +43,13 @@ curl -fsS -X POST https://api.agentmiddleware.dev/v1/demo/keys
 
 The response includes `api_key` and `wallet_id`.
 
-Have a key? Run the full loop. Each run below starts a separate operation.
-For a run you can recover after interruption, use [a saved operation](#recover-an-interrupted-run) instead.
+Have a key? In a private directory, start a [saved operation](#recover-an-interrupted-run)
+with a new file. If interrupted, keep the file and follow the recovery steps below.
 
 ```bash
 export AMW_API_KEY='<your key>'
 export AMW_WALLET_ID='<your wallet id>'
-python examples/permit_echo_retry.py
+amw-demo-echo --new echo.amw.db
 ```
 
 To verify a receipt with a plain Ed25519 signature, run the following command.
@@ -54,7 +60,7 @@ For a tagged `Ed25519-sha256-envelope` signature, use the
 python -m amw_demo verify receipt.json --keys trust-keys.json
 ```
 
-After `pip install -e .` the `amw-demo` console script is installed, so
+The installation also provides the `amw-demo` console script, so
 `amw-demo verify receipt.json --keys trust-keys.json` works the same way.
 
 Add `--issuer URL` to check the receipt and key document against the issuer
@@ -76,27 +82,36 @@ The demo publishes the file only after it has saved both keys. If setup
 stops before the file appears, no request has been made by that setup.
 Keep any existing file and use it for recovery.
 
-Choose a fresh file **before the first call**. Keep it in a private local
-directory. With the same environment variables set as above, start once:
+If you ran the quickstart, return to the directory holding the original
+`echo.amw.db`. Use the same gateway, issuer, wallets, API key and transport.
 
 ```bash
-python examples/permit_echo_retry.py --new echo.amw.db
+amw-demo-echo --resume echo.amw.db
 ```
 
-If interrupted, use that exact file and the same gateway, issuer, wallets,
-API key and transport:
+The command and recovery code ship together starting in 0.2.0. You can
+also use `python -I -m amw_demo.echo --resume echo.amw.db` with the same
+virtual environment. The isolated interpreter ignores a stale checkout
+in your working directory. Both commands understand saved files from
+the previous journaled example. Older packages lack these commands.
 
-```bash
-python examples/permit_echo_retry.py --resume echo.amw.db
-```
+**Upgrading from 0.1.0**. Two different revisions used this version.
+Keep the original database in place. Install the current checkout in
+a fresh virtual environment, check the installed command as above and
+pass the original file to `--resume`. If you have no operation file and
+a call may have gone out, stop and reconcile with the operator. A stale
+script paired with a stale package can still send a new call. Upgrading
+one environment cannot change scripts run in another.
 
 The SQLite file records both idempotency keys and the original permit
 expiry before contacting AMW. It stores a fingerprint of the request
 settings, the returned permit ID, whether a call might have been sent and
 the receipt ID when known. It stores no API key. Keep this file private
 and out of source control. Copying an old snapshot, editing or losing it
-can defeat recovery. A new file or the command without options starts
-a different operation and can incur another charge.
+can defeat recovery. The installed command requires an explicit mode.
+`--new FILE` starts a different operation and can incur another charge.
+`--once` starts a fresh operation without a recovery file. Running the
+current example launcher without arguments retains this one-off behavior.
 
 * Before any possible tool call, recovery can repeat an interrupted
   permit request with the same key, exact expiry and original settings.
@@ -141,6 +156,16 @@ no account needed). Export the key as
 the example prints these instructions and exits without making any
 authenticated calls. The published receipt check above works today with no key.
 
+## Python client migration
+
+Since 0.2.0, `create_permit` requires explicit credentials. This stops
+old examples that read environment credentials automatically and ignore
+recovery flags from obtaining a fresh permit with the updated package.
+In your own code, check that the user intends to issue a permit before
+constructing `AmwClient(api_key=os.environ["AMW_API_KEY"])`. The installed
+command does this for you. Existing read methods still accept environment
+credentials.
+
 ## Gateway and receipt settings
 
 The demo sends requests to `https://api.agentmiddleware.dev`. Its default
@@ -175,12 +200,12 @@ invoke endpoint. In Python, passing an explicit `service_id` to
 starting a new run.
 
 ```bash
-AMW_TRANSPORT=legacy-rest python examples/permit_echo_retry.py
+AMW_TRANSPORT=legacy-rest amw-demo-echo --new legacy.amw.db
 ```
 
 ## Running against a local gateway
 
-`examples/permit_echo_retry.py` honors `AMW_BASE_URL`, but it always calls
+`amw-demo-echo` honors `AMW_BASE_URL`, but it always calls
 `partner.echo`, so it needs the hosted gateway or a gateway that exposes
 `partner.echo`. A gateway started locally with `make quickstart` from
 [agent-middleware](https://github.com/agentmiddleware/agent-middleware)

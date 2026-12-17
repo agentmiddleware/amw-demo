@@ -2,7 +2,7 @@
 
 Only speaks the public API described by the live OpenAPI document at
 https://api.agentmiddleware.dev/openapi.json. Authentication uses an
-API key read from the AMW_API_KEY environment variable.
+API key. Creating a permit requires an explicit api_key argument.
 """
 
 from __future__ import annotations
@@ -78,6 +78,10 @@ class AmwClient:
             or os.environ.get("AMW_EXPECTED_ISSUER")
             or (HOSTED_ISSUER if self.base_url == DEFAULT_BASE_URL else self.base_url)
         )
+        # Legacy examples ignore every CLI flag and issue a fresh permit with
+        # ambient credentials, even on --resume or --help. Require the caller
+        # to opt in before it can start a new operation.
+        self._explicit_key = bool(api_key and api_key.strip())
         if api_key is not None:
             self.api_key = api_key
         else:
@@ -142,7 +146,13 @@ class AmwClient:
         scopes: list | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
-        """Create a scoped permit. Requires an API key."""
+        """Create a scoped permit. Pass api_key explicitly to AmwClient."""
+        if not self._explicit_key:
+            raise AmwError(
+                "Permit creation requires AmwClient(api_key=...). "
+                "For a saved operation use amw-demo-echo --resume FILE. "
+                "No request was sent."
+            )
         body = {
             "issuer_wallet_id": issuer_wallet_id,
             "subject_wallet_id": subject_wallet_id,

@@ -1,0 +1,3 @@
+include examples/permit_echo_retry.py examples/verify_published_receipt.py
+include tests/conftest.py tests/__init__.py
+include tests/fixtures/*.json
