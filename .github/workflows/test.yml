@@ -42,8 +42,13 @@ jobs:
           unpacked=$(mktemp -d)
           tar -xzf dist/*.tar.gz -C "$unpacked" --strip-components=1
           cd "$unpacked"
-          python -m pytest -q
-          python examples/verify_published_receipt.py --offline
+          # Subprocesses must use the archive's package and console scripts.
+          unset PYTHONPATH
+          archive_env=$(mktemp -d)
+          python -m venv "$archive_env"
+          "$archive_env/bin/python" -I -m pip install '.[dev]'
+          "$archive_env/bin/python" -I -m pytest -q
+          "$archive_env/bin/python" -I examples/verify_published_receipt.py --offline
 
   windows-recovery:
     runs-on: windows-latest
