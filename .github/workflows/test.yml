@@ -37,6 +37,18 @@ jobs:
           python -m build
           python -m pip install --no-deps --force-reinstall dist/*.whl
           python -I -m pytest -q tests/test_examples.py -k installed_echo
+      - name: Test the source archive and verify its bundled receipt offline
+        run: |
+          unpacked=$(mktemp -d)
+          tar -xzf dist/*.tar.gz -C "$unpacked" --strip-components=1
+          cd "$unpacked"
+          # Subprocesses must use the archive's package and console scripts.
+          unset PYTHONPATH
+          archive_env=$(mktemp -d)
+          python -m venv "$archive_env"
+          "$archive_env/bin/python" -I -m pip install '.[dev]'
+          "$archive_env/bin/python" -I -m pytest -q
+          "$archive_env/bin/python" -I examples/verify_published_receipt.py --offline
 
   windows-recovery:
     runs-on: windows-latest
