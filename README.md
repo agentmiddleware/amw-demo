@@ -166,6 +166,12 @@ constructing `AmwClient(api_key=os.environ["AMW_API_KEY"])`. The installed
 command does this for you. Existing read methods still accept environment
 credentials.
 
+Always supply `idempotency_key` to `create_permit`. Use 1 to 128 printable
+ASCII characters with no leading or trailing whitespace. Save the key
+before the first request. Retry the same permit request with the same key,
+even after a timeout. Generate a separate key for the tool call. The
+installed demo command records both keys for you.
+
 ## Gateway and receipt settings
 
 The demo sends requests to `https://api.agentmiddleware.dev`. Its default

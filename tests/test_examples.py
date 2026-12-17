@@ -77,7 +77,9 @@ def test_receipt_replay_depends_on_key(local_echo, second_call):
     routes = {"/v1/permits": (200, permit["response"])}
     with ScriptServer(routes, mcp_calls=calls) as server:
         client = AmwClient(base_url=server.base_url, api_key=secrets.token_urlsafe())
-        issued = client.create_permit(**permit["request"])
+        issued = client.create_permit(
+            **permit["request"], idempotency_key=secrets.token_urlsafe()
+        )
         assert issued == permit["response"]
         receipts = []
         for item in (first, second):

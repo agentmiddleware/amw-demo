@@ -146,12 +146,25 @@ class AmwClient:
         scopes: list | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
-        """Create a scoped permit. Pass api_key explicitly to AmwClient."""
+        """Create a scoped permit. Reuse its required key for retries."""
         if not self._explicit_key:
             raise AmwError(
                 "Permit creation requires AmwClient(api_key=...). "
                 "For a saved operation use amw-demo-echo --resume FILE. "
                 "No request was sent."
+            )
+        # urllib encodes string headers as Latin-1. Limit this demo to the
+        # printable ASCII subset that round-trips through the UTF-8 gateway.
+        if (
+            not isinstance(idempotency_key, str)
+            or not 1 <= len(idempotency_key) <= 128
+            or not idempotency_key.isascii()
+            or not idempotency_key.isprintable()
+            or idempotency_key != idempotency_key.strip()
+        ):
+            raise AmwError(
+                "Permit creation requires idempotency_key with 1 to 128 printable "
+                "ASCII characters and no leading or trailing whitespace."
             )
         body = {
             "issuer_wallet_id": issuer_wallet_id,
@@ -163,10 +176,12 @@ class AmwClient:
             body["allowed_tools"] = allowed_tools
         if scopes is not None:
             body["scopes"] = scopes
-        headers = {}
-        if idempotency_key:
-            headers["Idempotency-Key"] = idempotency_key
-        return self._request("POST", "/v1/permits", body=body, extra_headers=headers)
+        return self._request(
+            "POST",
+            "/v1/permits",
+            body=body,
+            extra_headers={"Idempotency-Key": idempotency_key},
+        )
 
     def invoke(
         self,
