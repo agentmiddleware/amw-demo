@@ -278,3 +278,55 @@ def test_legacy_ambient_key_cannot_start_another_operation(
     with pytest.raises(AmwError, match="amw-demo-echo --resume FILE"):
         AmwClient().create_permit(**permit, idempotency_key=secrets.token_urlsafe())
     assert not captured
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        "",
+        "  ",
+        "\t",
+        " padded",
+        "padded ",
+        "line\nbreak",
+        "ascii\x7f",
+        "control\x00",
+        "nonascii\u00e9",
+        "x" * 129,
+        42,
+    ],
+)
+def test_invalid_permit_key_never_reaches_transport(captured, local_echo, invalid):
+    client = AmwClient(api_key=secrets.token_urlsafe())
+    with pytest.raises(AmwError, match="idempotency_key"):
+        client.create_permit(**local_echo["permit"]["request"], idempotency_key=invalid)
+    assert not captured
+
+
+def test_missing_permit_key_never_reaches_transport(captured, local_echo):
+    client = AmwClient(api_key=secrets.token_urlsafe())
+    with pytest.raises(AmwError, match="idempotency_key"):
+        client.create_permit(**local_echo["permit"]["request"])
+    assert not captured
+
+
+def test_permit_retry_preserves_the_original_key(captured, local_echo):
+    client = AmwClient(api_key=secrets.token_urlsafe())
+    key = secrets.token_hex(64)
+
+    def interrupt_first(request):
+        if len(captured) == 1:
+            raise TimeoutError
+        return FakeResponse(local_echo["permit"]["response"])
+
+    client_module.urllib.request.urlopen.handler = interrupt_first
+    permit = local_echo["permit"]["request"]
+    with pytest.raises(AmwError):
+        client.create_permit(**permit, idempotency_key=key)
+    assert (
+        client.create_permit(**permit, idempotency_key=key)
+        == local_echo["permit"]["response"]
+    )
+    assert [call.get_header("Idempotency-key") for call in captured] == [key, key]
+    assert captured[0].data == captured[1].data

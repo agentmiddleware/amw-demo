@@ -4,10 +4,9 @@ Needs AMW_API_KEY and AMW_WALLET_ID in the environment (see .env.example).
 Optional: AMW_ISSUER_WALLET_ID (defaults to AMW_WALLET_ID), AMW_BASE_URL,
 AMW_EXPECTED_ISSUER and AMW_TRANSPORT (defaults to mcp).
 
-The gateway at AMW_BASE_URL must expose the partner.echo tool. The hosted
-gateway does. A local gateway started with the agent-middleware quickstart
-does not, so use its own walkthrough instead (see "Running against a local
-gateway" in the README).
+The selected gateway must expose partner.echo. Permit issuance and tool
+registration are separate checks. For a gateway started with the local
+quickstart see "Running against a local gateway" in the README.
 
 Makes at most 2 invoke calls per run. Use --new FILE to record an operation
 and --resume FILE to recover it after interruption.
@@ -20,6 +19,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 from importlib.metadata import version
@@ -149,21 +149,37 @@ def _api_error_exit(exc) -> int:
             file=sys.stderr,
         )
         return 2
-    print(f"AMW request failed: {exc}", file=sys.stderr)
+    # Exception text can include gateway messages, URLs or reflected credentials.
+    http = f" (HTTP {status})" if isinstance(status, int) else ""
+    print(
+        f"AMW request failed{http}. Check with the gateway operator.", file=sys.stderr
+    )
     return 1
 
 
-def _tool_not_found_exit(base_url: str) -> int:
-    """Explain a missing partner.echo on a local gateway."""
-    print(
-        f"The gateway at {base_url} does not expose {TOOL}. "
-        f"This example needs the hosted gateway, or a gateway that exposes "
-        f"{TOOL}. A local gateway started with the agent-middleware "
-        f"quickstart exposes a different tool, so follow its walkthrough "
-        f"instead: {LOCAL_QUICKSTART_URL}. "
-        'See "Running against a local gateway" in the README.',
-        file=sys.stderr,
-    )
+def _tool_not_found_exit(base_url: str, *, mcp: bool) -> int:
+    """Report the gateway's classification without echoing server details."""
+    if mcp:
+        print("AMW demo tool_not_found (MCP -32001)", file=sys.stderr)
+    if re.fullmatch(
+        r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?",
+        base_url,
+        flags=re.ASCII | re.IGNORECASE,
+    ):
+        print(
+            f"The gateway at {base_url} does not expose {TOOL}. "
+            f"The local quickstart exposes a different tool. "
+            f"Follow its walkthrough at {LOCAL_QUICKSTART_URL}. "
+            'See "Running against a local gateway" in the README.',
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"The gateway could not find {TOOL}. Ask the operator to confirm "
+            "that the tool is registered on the serving gateway. "
+            "A permit alone does not establish tool availability.",
+            file=sys.stderr,
+        )
     return 1
 
 
@@ -395,10 +411,15 @@ def _run(client, transport, permit_request, arguments, db, plan):
                     file=sys.stderr,
                 )
                 return 1
-            if exc.status == 404 or (
-                isinstance(exc.detail, dict) and exc.detail.get("code") == -32001
+            if exc.status == 404:
+                return _tool_not_found_exit(client.base_url, mcp=False)
+            if (
+                transport == "mcp"
+                and exc.status is None
+                and isinstance(exc.detail, dict)
+                and exc.detail.get("code") == -32001
             ):
-                return _tool_not_found_exit(client.base_url)
+                return _tool_not_found_exit(client.base_url, mcp=True)
             if exc.status is None:
                 print(
                     "The call may have completed. Reconcile it before starting "

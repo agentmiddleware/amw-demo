@@ -166,6 +166,12 @@ constructing `AmwClient(api_key=os.environ["AMW_API_KEY"])`. The installed
 command does this for you. Existing read methods still accept environment
 credentials.
 
+Always supply `idempotency_key` to `create_permit`. Use 1 to 128 printable
+ASCII characters with no leading or trailing whitespace. Save the key
+before the first request. Retry the same permit request with the same key,
+even after a timeout. Generate a separate key for the tool call. The
+installed demo command records both keys for you.
+
 ## Gateway and receipt settings
 
 The demo sends requests to `https://api.agentmiddleware.dev`. Its default
@@ -189,6 +195,13 @@ These labels are unsigned. Trust in the signing key still depends on a
 trusted distribution channel. The historical sample always uses the
 issuer label and key snapshot published with it.
 
+If the CLI prints `AMW demo tool_not_found (MCP -32001)`, the gateway
+could not find `partner.echo` for this call. A permit can be issued even
+when that tool is missing. Ask the operator to confirm registration on
+the serving gateway. Keep the operation file and follow the recovery
+steps above. For support, share only that fixed error line. The rest of
+the output can contain request keys and transaction details.
+
 If `POST /mcp` returns HTTP 404 or the gateway rejects the host with HTTP
 421, ask the operator to confirm the endpoint. A new run uses a new key.
 If an earlier call has an uncertain outcome, reconcile it before starting
@@ -206,8 +219,8 @@ AMW_TRANSPORT=legacy-rest amw-demo-echo --new legacy.amw.db
 ## Running against a local gateway
 
 `amw-demo-echo` honors `AMW_BASE_URL`, but it always calls
-`partner.echo`, so it needs the hosted gateway or a gateway that exposes
-`partner.echo`. A gateway started locally with `make quickstart` from
+`partner.echo`, so it needs a gateway where that tool is registered.
+A gateway started locally with `make quickstart` from
 [agent-middleware](https://github.com/agentmiddleware/agent-middleware)
 exposes a different tool, so the example stops at the tool call with an error
 and a message that points here. To run the same loop on your own machine
