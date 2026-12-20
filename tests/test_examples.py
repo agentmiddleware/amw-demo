@@ -12,6 +12,7 @@ import pytest
 
 from amw_demo.cli import main as cli_main
 from amw_demo.client import AmwClient, extract_receipt_id
+from amw_demo.verify import verify_receipt
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 RECEIPT = os.path.join(FIXTURES, "proof_receipt.json")
@@ -251,27 +252,50 @@ def test_permit_echo_retry_401_exits_2_without_key_leak():
     assert "Getting a key" in combined
 
 
-def test_mcp_demo_replays_and_verifies_with_separate_issuer(local_echo):
-    receipt = local_echo["portable"]
-    receipt_id = receipt["receipt_id"]
+@pytest.mark.parametrize(
+    ("invocation", "rewrite_envelope", "failure"),
+    [
+        pytest.param("mcp", False, None, id="matching-receipt"),
+        pytest.param("new_key", True, "receipt_id mismatch", id="envelope-mismatch"),
+        pytest.param(
+            "new_key", False, "signed receipt_id mismatch", id="unrelated-receipt"
+        ),
+    ],
+)
+def test_mcp_demo_verifies_receipt_after_retry(
+    local_echo, invocation, rewrite_envelope, failure
+):
+    receipt = local_echo["portable"].copy()
+    keys = local_echo["trust_keys"]
+    assert verify_receipt(receipt, keys, expected_issuer=receipt["issuer"]).ok
+    result = local_echo[invocation]["response"]["result"]
+    receipt_id = extract_receipt_id(result)
+    assert (receipt_id != receipt["receipt_id"]) == (failure is not None)
+    if rewrite_envelope:
+        receipt["receipt_id"] = receipt_id
     routes = {
         "/v1/permits": (200, local_echo["permit"]["response"]),
         # The subprocess creates a fresh JSON-RPC ID. Echo it with the recorded result.
-        "/mcp": (200, {"result": local_echo["mcp"]["response"]["result"]}),
+        "/mcp": (200, {"result": result}),
         f"/v1/receipts/{receipt_id}/portable": (200, receipt),
-        "/.well-known/trust-keys.json": (200, local_echo["trust_keys"]),
+        "/.well-known/trust-keys.json": (200, keys),
     }
     with ScriptServer(routes) as server:
         proc = _run_permit_script(
             {
-                "AMW_API_KEY": secrets.token_urlsafe(),
+                "AMW_API_KEY": "offline-example-test",
                 "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
                 "AMW_BASE_URL": server.base_url,
                 "AMW_EXPECTED_ISSUER": receipt["issuer"],
             }
         )
-        assert proc.returncode == 0, proc.stderr
-        assert f"Verified receipt {receipt_id} offline" in proc.stdout
+        if failure is None:
+            assert proc.returncode == 0, proc.stderr
+            assert f"Verified receipt {receipt_id} offline" in proc.stdout
+        else:
+            assert proc.returncode == 1, (proc.stdout, proc.stderr)
+            assert proc.stderr.strip() == f"Receipt verification failed: {failure}"
+            assert "Verified receipt" not in proc.stdout
         assert (
             "a retry with the same key returns the original receipt instead of "
             "dispatching again."
@@ -284,7 +308,7 @@ def test_mcp_demo_replays_and_verifies_with_separate_issuer(local_echo):
             "/.well-known/trust-keys.json",
         ]
         assert server.calls[1] == server.calls[2]
-        assert server.calls[1][1]["params"] == local_echo["mcp"]["request"]["params"]
+        assert server.calls[1][1]["params"] == local_echo[invocation]["request"]["params"]
 
 
 @pytest.mark.parametrize(
