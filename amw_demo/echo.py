@@ -149,7 +149,11 @@ def _api_error_exit(exc) -> int:
             file=sys.stderr,
         )
         return 2
-    print(f"AMW request failed: {exc}", file=sys.stderr)
+    # Exception text can include gateway messages, URLs or reflected credentials.
+    http = f" (HTTP {status})" if isinstance(status, int) else ""
+    print(
+        f"AMW request failed{http}. Check with the gateway operator.", file=sys.stderr
+    )
     return 1
 
 
@@ -157,7 +161,11 @@ def _tool_not_found_exit(base_url: str, *, mcp: bool) -> int:
     """Report the gateway's classification without echoing server details."""
     if mcp:
         print("AMW demo tool_not_found (MCP -32001)", file=sys.stderr)
-    if re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?", base_url):
+    if re.fullmatch(
+        r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?",
+        base_url,
+        flags=re.ASCII | re.IGNORECASE,
+    ):
         print(
             f"The gateway at {base_url} does not expose {TOOL}. "
             f"The local quickstart exposes a different tool. "

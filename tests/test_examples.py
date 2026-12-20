@@ -422,6 +422,63 @@ def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough(
     assert "Running against a local gateway" in proc.stderr
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://LOCALHOST:8000",
+        "https://LocalHost",
+        "http://127.0.0.1",
+        "http://[::1]:8000",
+    ],
+)
+def test_missing_tool_matches_loopback_hosts_case_insensitively(url, capsys):
+    from amw_demo.echo import _tool_not_found_exit
+
+    assert _tool_not_found_exit(url, mcp=True) == 1
+    err = capsys.readouterr().err
+    assert f"{url} does not expose partner.echo" in err
+    assert "agent-middleware/blob/main/QUICKSTART.md" in err
+
+
+def test_missing_tool_does_not_treat_localhost_prefix_as_loopback(capsys):
+    from amw_demo.echo import _tool_not_found_exit
+
+    assert _tool_not_found_exit("http://LOCALHOST.example", mcp=True) == 1
+    err = capsys.readouterr().err
+    assert "registered" in err and "quickstart" not in err
+
+
+@pytest.mark.parametrize("status", [500, 200])
+def test_invoke_errors_never_print_reflected_credentials(status, local_echo):
+    key = secrets.token_urlsafe()
+    if status == 500:
+        # An HTTP error body can resemble the missing-tool RPC code.
+        failure = {"detail": {"code": -32001, "message": key}}
+    else:
+        failure = {"error": {"code": -32603, "message": key}}
+    routes = {
+        "/v1/permits": (200, local_echo["permit"]["response"]),
+        "/mcp": (status, failure),
+    }
+    with ScriptServer(routes) as server:
+        proc = _run_permit_script(
+            {
+                "AMW_API_KEY": key,
+                "AMW_WALLET_ID": local_echo["permit"]["request"]["subject_wallet_id"],
+                "AMW_BASE_URL": server.base_url,
+            }
+        )
+        assert [path for path, _ in server.calls] == ["/v1/permits", "/mcp"]
+    assert proc.returncode == 1
+    assert key not in proc.stdout + proc.stderr
+    assert "AMW request failed" in proc.stderr
+    assert "tool_not_found" not in proc.stderr
+    if status == 500:
+        assert "HTTP 500" in proc.stderr
+    else:
+        assert "Reconcile" in proc.stderr
+
+
 def test_hosted_missing_tool_keeps_operation_and_reports_only_code(
     monkeypatch, tmp_path, local_echo, capsys
 ):
