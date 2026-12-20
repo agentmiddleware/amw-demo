@@ -414,9 +414,49 @@ def test_permit_echo_retry_tool_not_found_points_to_local_walkthrough(
         assert [c[0] for c in server.calls] == ["/v1/permits", path]
     assert proc.returncode == 1
     assert "Traceback" not in proc.stdout + proc.stderr
+    assert ("AMW demo tool_not_found (MCP -32001)" in proc.stderr.splitlines()) == (
+        transport == "mcp"
+    )
     assert f"{server.base_url} does not expose partner.echo" in proc.stderr
     assert "agent-middleware/blob/main/QUICKSTART.md" in proc.stderr
     assert "Running against a local gateway" in proc.stderr
+
+
+def test_hosted_missing_tool_keeps_operation_and_reports_only_code(
+    monkeypatch, tmp_path, local_echo, capsys
+):
+    from amw_demo import echo
+
+    calls = []
+    permit = local_echo["permit"]
+    key = secrets.token_urlsafe()
+
+    def reply(self, method, path, body=None, extra_headers=None):
+        calls.append((method, path))
+        if path == "/v1/permits":
+            return permit["response"]
+        return {
+            "jsonrpc": "2.0",
+            "id": body["id"],
+            "error": {"code": -32001, "message": key, "data": {"detail": key}},
+        }
+
+    monkeypatch.setattr(AmwClient, "_request", reply)
+    monkeypatch.setenv("AMW_API_KEY", key)
+    monkeypatch.setenv("AMW_WALLET_ID", permit["request"]["subject_wallet_id"])
+    for name in ("AMW_BASE_URL", "AMW_TRANSPORT", "AMW_ISSUER_WALLET_ID"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "operation.db"
+    assert echo.main(["--new", str(path)]) == 1
+    assert calls == [("POST", "/v1/permits"), ("POST", "/mcp")]
+    saved = _plan(path)
+    assert saved["sent"] and saved["receipt_id"] is None
+    err = capsys.readouterr().err
+    assert "AMW demo tool_not_found (MCP -32001)" in err.splitlines()
+    assert "registered" in err and "partner.echo" in err
+    assert "quickstart" not in err and "needs the hosted gateway" not in err
+    assert "--resume" in err
+    assert key not in err and saved["request_key"] not in err
 
 
 def test_permit_echo_retry_other_404_keeps_generic_message():
