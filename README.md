@@ -7,6 +7,15 @@ Agent Middleware (AMW) is a hosted gateway that sits between AI agents and the t
 Needs Python 3.10 or newer.
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install amw-demo-echo
+amw-demo-echo --version
+```
+
+From a clone of this repository:
+
+```bash
 git clone https://github.com/agentmiddleware/amw-demo.git
 cd amw-demo
 python3 -m venv .venv
@@ -15,7 +24,7 @@ python -m pip install .
 amw-demo-echo --version
 ```
 
-Check that the command reports 0.2.0 or newer before setting credentials.
+Check that the command reports 0.2.1 or newer before setting credentials.
 If the command is missing, stop and check your environment. Older copies
 of `examples/permit_echo_retry.py` can start a new call even when passed
 `--help` or `--resume`. Never use an old script to check the version.

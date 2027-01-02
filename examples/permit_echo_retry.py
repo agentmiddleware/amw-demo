@@ -9,7 +9,7 @@ if __name__ == "__main__":
         if exc.name not in {"amw_demo", "amw_demo.echo"}:
             raise
         sys.exit(
-            "Install amw-demo 0.2.0 or newer and use amw-demo-echo. "
+            "Install amw-demo-echo 0.2.1 or newer and use amw-demo-echo. "
             "Keep any saved operation file. No request was sent."
         )
 

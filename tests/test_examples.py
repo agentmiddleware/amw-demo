@@ -822,7 +822,7 @@ def test_installed_echo_requires_mode_and_recovers_lost_call(tmp_path, local_ech
 
         assert (
             run(console, "--version").stdout.strip()
-            == f"amw-demo-echo {version('amw-demo')}"
+            == f"amw-demo-echo {version('amw-demo-echo')}"
         )
         assert run(console, "--help").returncode == 0
         assert run(console).returncode == 2
@@ -865,6 +865,6 @@ def test_new_launcher_without_supporting_package_stops_before_sending(
             check=False,
         )
         assert missing.returncode != 0
-        assert "Install amw-demo" in missing.stderr
+        assert "Install amw-demo-echo" in missing.stderr
         assert "Traceback" not in missing.stderr
         assert not server.calls
