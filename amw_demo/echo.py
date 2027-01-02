@@ -316,6 +316,7 @@ def _run(client, transport, permit_request, arguments, db, plan):
     from amw_demo.operation import (
         OperationError,
         claim_call,
+        permit_scopes_allow,
         permit_window_needs_refresh,
         refresh_permit_request,
         save_receipt,
@@ -337,9 +338,9 @@ def _run(client, transport, permit_request, arguments, db, plan):
             expiry = datetime.datetime.fromisoformat(expires_at)
         except (TypeError, ValueError) as exc:
             raise OperationError("Invalid permit expiry.") from exc
-        # Always mint a fresh within-cap permit for --new/--resume when the
-        # saved window is expired or still above the hosted demo TTL cap.
-        # Keep the tool request key so a resume never double-dispatches.
+        # Resume reuses a still-valid saved permit. Remint only when the saved
+        # window is expired (with skew), over the hosted demo TTL cap, or
+        # missing. Keep the tool request key so a resume never double-dispatches.
         if permit_window_needs_refresh(expiry):
             permit_key, expires_at = refresh_permit_request(db, idempotency_key)
             permit_id = None
@@ -347,26 +348,70 @@ def _run(client, transport, permit_request, arguments, db, plan):
             print(
                 f"1. Creating a temporary permit scoped to {TOOL} with a small budget ..."
             )
-            permit = client.create_permit(
-                **permit_request,
-                expires_at=expires_at,
-                idempotency_key=permit_key,
-            )
-            permit_id = permit.get("permit_id")
-            granted_expiry = permit.get("expires_at")
-            if isinstance(granted_expiry, str) and granted_expiry.strip():
-                expires_at = granted_expiry
-            granted_scopes = permit.get("scopes")
-            if not isinstance(granted_scopes, list):
-                granted_scopes = None
-            claim_call(
-                db,
-                permit_id,
-                expected_permit_id=None,
-                expires_at=expires_at,
-                scopes=granted_scopes,
-            )
+            reminted = False
+            while True:
+                permit = client.create_permit(
+                    **permit_request,
+                    expires_at=expires_at,
+                    idempotency_key=permit_key,
+                )
+                permit_id = permit.get("permit_id")
+                granted_expiry = permit.get("expires_at")
+                if isinstance(granted_expiry, str) and granted_expiry.strip():
+                    expires_at = granted_expiry
+                granted_scopes = permit.get("scopes")
+                if not isinstance(granted_scopes, list):
+                    granted_scopes = None
+                try:
+                    grant_expiry = datetime.datetime.fromisoformat(expires_at)
+                except (TypeError, ValueError) as exc:
+                    raise OperationError("Invalid permit expiry.") from exc
+                # Enforce the returned window before claim/dispatch. Remint once
+                # within the cap when the gateway hands back an unusable expiry.
+                if permit_window_needs_refresh(grant_expiry):
+                    if reminted:
+                        raise OperationError(
+                            "Gateway returned a permit outside the demo TTL window."
+                        )
+                    reminted = True
+                    permit_key, expires_at = refresh_permit_request(
+                        db, idempotency_key
+                    )
+                    permit_id = None
+                    continue
+                scopes_for_check = (
+                    granted_scopes
+                    if granted_scopes is not None
+                    else permit_request["scopes"]
+                )
+                if not permit_scopes_allow(scopes_for_check, TOOL):
+                    raise OperationError(
+                        f"Permit scopes do not allow {TOOL}; refusing to dispatch."
+                    )
+                claim_call(
+                    db,
+                    permit_id,
+                    expected_permit_id=None,
+                    expires_at=expires_at,
+                    scopes=scopes_for_check,
+                )
+                break
         else:
+            raw_scopes = plan["permit_scopes"]
+            if isinstance(raw_scopes, str) and raw_scopes.strip():
+                try:
+                    saved_scopes = json.loads(raw_scopes)
+                except json.JSONDecodeError as exc:
+                    raise OperationError("Invalid stored permit scopes.") from exc
+            else:
+                saved_scopes = None
+            scopes_for_check = (
+                saved_scopes if isinstance(saved_scopes, list) else permit_request["scopes"]
+            )
+            if not permit_scopes_allow(scopes_for_check, TOOL):
+                raise OperationError(
+                    f"Permit scopes do not allow {TOOL}; refusing to dispatch."
+                )
             claim_call(db, permit_id, expected_permit_id=permit_id)
         print(f"   Permit {permit_id} issued, expires {expires_at}.")
 

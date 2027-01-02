@@ -216,3 +216,97 @@ def test_stale_claim_call_cannot_overwrite_winner_permit_id(tmp_path):
         assert row[1] == 1
     finally:
         stale.close()
+
+
+def test_server_expired_grant_remints_within_cap_before_dispatch(
+    monkeypatch, tmp_path, local_echo
+):
+    """An already-expired server expires_at must remint before any tool call."""
+    from amw_demo import echo
+
+    routes = _recorded_routes(local_echo)
+    fixture = local_echo["permit"]["response"]
+    scopes = ["tool:partner.echo:invoke", "billing:charge"]
+    expired = (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(seconds=30)
+    ).isoformat()
+    good = (
+        datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=45)
+    ).isoformat()
+    routes["/v1/permits"] = [
+        (
+            201,
+            {
+                "permit_id": "expired-server-grant",
+                "expires_at": expired,
+                "scopes": scopes,
+                "allowed_tools": ["partner.echo"],
+            },
+        ),
+        (
+            201,
+            {
+                "permit_id": fixture["permit_id"],
+                "expires_at": good,
+                "scopes": scopes,
+                "allowed_tools": ["partner.echo"],
+            },
+        ),
+    ]
+
+    with ScriptServer(routes) as server:
+        env = _demo_env(server, local_echo)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        for name in ("AMW_ISSUER_WALLET_ID", "AMW_TRANSPORT"):
+            monkeypatch.delenv(name, raising=False)
+
+        path = tmp_path / "expired-grant.db"
+        assert echo.main(["--new", str(path)]) == 0
+
+        permit_calls = [body for p, body in server.calls if p == "/v1/permits"]
+        assert len(permit_calls) == 2
+        assert any(p == "/mcp" for p, _ in server.calls)
+        saved = _plan(path)
+        assert saved["expires_at"] == good
+        assert saved["permit_id"] == fixture["permit_id"]
+        assert saved["sent"] == 1
+
+
+def test_out_of_scope_grant_refuses_without_dispatch(
+    monkeypatch, tmp_path, local_echo
+):
+    """Missing tool scope must stop before claim_call and before invoke."""
+    from amw_demo import echo
+
+    routes = _recorded_routes(local_echo)
+    good = (
+        datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=45)
+    ).isoformat()
+    routes["/v1/permits"] = (
+        201,
+        {
+            "permit_id": local_echo["permit"]["response"]["permit_id"],
+            "expires_at": good,
+            # billing alone is not enough to invoke partner.echo
+            "scopes": ["billing:charge"],
+            "allowed_tools": ["partner.echo"],
+        },
+    )
+
+    with ScriptServer(routes) as server:
+        env = _demo_env(server, local_echo)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        for name in ("AMW_ISSUER_WALLET_ID", "AMW_TRANSPORT"):
+            monkeypatch.delenv(name, raising=False)
+
+        path = tmp_path / "out-of-scope.db"
+        assert echo.main(["--new", str(path)]) != 0
+        assert not any(p == "/mcp" for p, _ in server.calls)
+        saved = _plan(path)
+        assert saved["sent"] == 0
+        assert saved["permit_id"] is None

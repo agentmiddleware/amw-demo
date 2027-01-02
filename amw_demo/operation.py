@@ -17,6 +17,8 @@ from pathlib import Path
 DEMO_PERMIT_MAX_SECONDS = 120
 # Ask for one minute so retries still fit under the cap after short pauses.
 DEMO_PERMIT_REQUEST_SECONDS = 60
+# Require a little remaining lifetime before dispatch to absorb clock skew.
+PERMIT_CLOCK_SKEW_SECONDS = 5
 
 
 class OperationError(Exception):
@@ -41,13 +43,22 @@ def _requested_expiry() -> str:
 
 
 def permit_window_needs_refresh(expires_at: datetime.datetime) -> bool:
-    """True when the saved window is expired or still above the demo cap."""
+    """True when the window is expired (with skew), near expiry, or over the cap."""
     now = datetime.datetime.now(datetime.timezone.utc)
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=datetime.timezone.utc)
-    if expires_at <= now:
+    if expires_at <= now + datetime.timedelta(seconds=PERMIT_CLOCK_SKEW_SECONDS):
         return True
     return (expires_at - now).total_seconds() > DEMO_PERMIT_MAX_SECONDS
+
+
+def permit_scopes_allow(scopes: object, tool: str) -> bool:
+    """True when scopes include the tool invoke grant and billing:charge."""
+    if not isinstance(scopes, list) or not scopes:
+        return False
+    granted = {item for item in scopes if isinstance(item, str)}
+    required = {f"tool:{tool}:invoke", "billing:charge"}
+    return required.issubset(granted)
 
 
 def refresh_permit_request(
