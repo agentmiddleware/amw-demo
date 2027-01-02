@@ -39,7 +39,9 @@ python -m pip uninstall amw-demo
 python -m pip install amw-demo-echo
 ```
 
-No key needed, verify the published receipt:
+No key needed, verify the published receipt. The example scripts and
+offline fixtures ship in a clone of this repository. They are not
+included in the installed `amw-demo-echo` wheel.
 
 ```bash
 python examples/verify_published_receipt.py
@@ -51,6 +53,12 @@ Fully offline alternative:
 
 ```bash
 python examples/verify_published_receipt.py --offline
+```
+
+A package-only install can still verify a receipt you already have:
+
+```bash
+python -m amw_demo verify receipt.json --keys trust-keys.json
 ```
 
 Get a free demo key (no account needed) at
