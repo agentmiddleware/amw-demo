@@ -244,7 +244,9 @@ def main(argv: list[str] | None = None) -> int:
         allow_abbrev=False,
     )
     parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {version('amw-demo')}"
+        "--version",
+        action="version",
+        version=f"%(prog)s {version('amw-demo-echo')}",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(

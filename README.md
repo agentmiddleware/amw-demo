@@ -7,6 +7,15 @@ Agent Middleware (AMW) is a hosted gateway that sits between AI agents and the t
 Needs Python 3.10 or newer.
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install amw-demo-echo
+amw-demo-echo --version
+```
+
+From a clone of this repository:
+
+```bash
 git clone https://github.com/agentmiddleware/amw-demo.git
 cd amw-demo
 python3 -m venv .venv
@@ -15,12 +24,24 @@ python -m pip install .
 amw-demo-echo --version
 ```
 
-Check that the command reports 0.2.0 or newer before setting credentials.
+Check that the command reports 0.2.1 or newer before setting credentials.
 If the command is missing, stop and check your environment. Older copies
 of `examples/permit_echo_retry.py` can start a new call even when passed
 `--help` or `--resume`. Never use an old script to check the version.
 
-No key needed, verify the published receipt:
+If this environment already has the previous distribution installed,
+remove it before installing `amw-demo-echo`. Installing the new name
+does not replace `amw-demo`. Uninstalling `amw-demo` afterward can
+remove the shared `amw_demo` files and console scripts.
+
+```bash
+python -m pip uninstall amw-demo
+python -m pip install amw-demo-echo
+```
+
+No key needed, verify the published receipt. The example scripts and
+offline fixtures ship in a clone of this repository. They are not
+included in the installed `amw-demo-echo` wheel.
 
 ```bash
 python examples/verify_published_receipt.py
@@ -32,6 +53,12 @@ Fully offline alternative:
 
 ```bash
 python examples/verify_published_receipt.py --offline
+```
+
+A package-only install can still verify a receipt you already have:
+
+```bash
+python -m amw_demo verify receipt.json --keys trust-keys.json
 ```
 
 Get a free demo key (no account needed) at

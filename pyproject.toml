@@ -3,13 +3,16 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "amw-demo"
-version = "0.2.0"
+name = "amw-demo-echo"
+version = "0.2.1"
 description = "Demo client and offline receipt verifier for Agent Middleware (AMW)"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = ["cryptography"]
+
+[project.urls]
+Repository = "https://github.com/agentmiddleware/amw-demo"
 
 [project.optional-dependencies]
 dev = ["build", "pytest", "ruff"]
