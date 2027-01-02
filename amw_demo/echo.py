@@ -313,12 +313,19 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(client, transport, permit_request, arguments, db, plan):
     from amw_demo.client import AmwError, extract_receipt_id
-    from amw_demo.operation import OperationError, claim_call, save_receipt
+    from amw_demo.operation import (
+        OperationError,
+        claim_call,
+        permit_window_needs_refresh,
+        refresh_permit_request,
+        save_receipt,
+    )
 
     wallet_id = permit_request["subject_wallet_id"]
     service_id = TOOL if transport == "legacy-rest" else None
     idempotency_key = plan["request_key"]
     permit_id = plan["permit_id"]
+    permit_key = plan["permit_key"]
     calling_tool = False
     try:
         if plan["sent"]:
@@ -327,15 +334,15 @@ def _run(client, transport, permit_request, arguments, db, plan):
 
         expires_at = plan["expires_at"]
         try:
-            expired = datetime.datetime.fromisoformat(
-                expires_at
-            ) <= datetime.datetime.now(datetime.timezone.utc)
+            expiry = datetime.datetime.fromisoformat(expires_at)
         except (TypeError, ValueError) as exc:
             raise OperationError("Invalid permit expiry.") from exc
-        if expired:
-            raise OperationError(
-                "Permit window expired. Reconcile before starting over."
-            )
+        # Always mint a fresh within-cap permit for --new/--resume when the
+        # saved window is expired or still above the hosted demo TTL cap.
+        # Keep the tool request key so a resume never double-dispatches.
+        if permit_window_needs_refresh(expiry):
+            permit_key, expires_at = refresh_permit_request(db, idempotency_key)
+            permit_id = None
         if permit_id is None:
             print(
                 f"1. Creating a temporary permit scoped to {TOOL} with a small budget ..."
@@ -343,10 +350,20 @@ def _run(client, transport, permit_request, arguments, db, plan):
             permit = client.create_permit(
                 **permit_request,
                 expires_at=expires_at,
-                idempotency_key=plan["permit_key"],
+                idempotency_key=permit_key,
             )
             permit_id = permit.get("permit_id")
-        claim_call(db, permit_id)
+            granted_expiry = permit.get("expires_at")
+            if isinstance(granted_expiry, str) and granted_expiry.strip():
+                expires_at = granted_expiry
+            granted_scopes = permit.get("scopes")
+            if not isinstance(granted_scopes, list):
+                granted_scopes = None
+            claim_call(
+                db, permit_id, expires_at=expires_at, scopes=granted_scopes
+            )
+        else:
+            claim_call(db, permit_id)
         print(f"   Permit {permit_id} issued, expires {expires_at}.")
 
         expected = _expected_claims(wallet_id, permit_id, arguments)
