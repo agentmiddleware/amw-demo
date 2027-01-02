@@ -171,6 +171,16 @@ class ScriptServer:
                 raw = self.rfile.read(length) if length else b"{}"
                 return json.loads(raw or b"{}")
 
+            def _route(self, path):
+                for prefix, entry in outer.routes.items():
+                    if path.startswith(prefix):
+                        if isinstance(entry, list):
+                            if not entry:
+                                return 500, {"detail": "no more responses"}
+                            return entry.pop(0)
+                        return entry
+                return 404, {"detail": "not found"}
+
             def do_POST(self):
                 body = self._read_body()
                 outer.calls.append((self.path, body))
@@ -182,25 +192,19 @@ class ScriptServer:
                     else:
                         self._send(record["response"])
                     return
-                for prefix, (status, payload) in outer.routes.items():
-                    if self.path.startswith(prefix):
-                        if status is None:
-                            # Lose the response after reading the entire request.
-                            self.close_connection = True
-                            return
-                        if self.path == "/mcp" and status == 200:
-                            payload = {"jsonrpc": "2.0", "id": body["id"], **payload}
-                        self._send(payload, status=status)
-                        return
-                self._send({"detail": "not found"}, status=404)
+                status, payload = self._route(self.path)
+                if status is None:
+                    # Lose the response after reading the entire request.
+                    self.close_connection = True
+                    return
+                if self.path == "/mcp" and status == 200:
+                    payload = {"jsonrpc": "2.0", "id": body["id"], **payload}
+                self._send(payload, status=status)
 
             def do_GET(self):
                 outer.calls.append((self.path, None))
-                for prefix, (status, payload) in outer.routes.items():
-                    if self.path.startswith(prefix):
-                        self._send(payload, status=status)
-                        return
-                self._send({"detail": "not found"}, status=404)
+                status, payload = self._route(self.path)
+                self._send(payload, status=status)
 
         self._server = HTTPServer(("127.0.0.1", 0), Handler)
         port = self._server.server_address[1]

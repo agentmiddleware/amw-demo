@@ -115,7 +115,9 @@ current example launcher without arguments retains this one-off behavior.
 
 * Before any possible tool call, recovery can repeat an interrupted
   permit request with the same key, exact expiry and original settings.
-  An expired plan stops. An already recorded permit is reused.
+  An expired or over-cap plan mints a fresh permit within the hosted
+  demo TTL cap for the same operation and keeps the tool request key.
+  After minting, the demo stores the expiry and scopes the server returns.
 * Immediately before calling the tool, the demo records that the request
   may have been sent. From then on, resuming only reads receipts for that
   permit. It requires a single matching success and verifies the signed
