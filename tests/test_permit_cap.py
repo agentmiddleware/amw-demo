@@ -218,6 +218,62 @@ def test_stale_claim_call_cannot_overwrite_winner_permit_id(tmp_path):
         stale.close()
 
 
+def test_stale_refresh_cannot_clear_claimed_unsent_permit_id(tmp_path):
+    """A concurrent refresh must not wipe a permit claimed but not yet marked sent."""
+    from amw_demo import operation as journal
+    from amw_demo.operation import OperationError, refresh_permit_request
+
+    path = tmp_path / "refresh-race.db"
+    scope = {
+        "version": 1,
+        "url": "http://127.0.0.1/test",
+        "transport": "mcp",
+        "arguments": {"message": "race"},
+    }
+    granted_expiry = (
+        datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=45)
+    ).isoformat()
+
+    with journal.operation(path, resume=False, scope=scope) as (db, plan):
+        request_key = plan["request_key"]
+        permit_key = plan["permit_key"]
+        # First half of the historical claim_call gap: permit saved, sent still 0.
+        db.execute(
+            "UPDATE operation SET permit_id=?, expires_at=? "
+            "WHERE id=1 AND sent=0 AND permit_id IS NULL",
+            ("permit-winner", granted_expiry),
+        )
+        db.commit()
+
+        stale = sqlite3.connect(path)
+        try:
+            with pytest.raises(OperationError):
+                refresh_permit_request(
+                    stale,
+                    request_key,
+                    expected_permit_id=None,
+                    expected_permit_key=permit_key,
+                )
+            row = stale.execute(
+                "SELECT permit_id, sent FROM operation WHERE id=1"
+            ).fetchone()
+            assert row[0] == "permit-winner"
+            assert row[1] == 0
+        finally:
+            stale.close()
+
+        db.execute("UPDATE operation SET sent=1 WHERE id=1 AND sent=0")
+        db.commit()
+
+    saved = _plan(path)
+    assert saved["permit_id"] == "permit-winner"
+    assert saved["sent"] == 1
+    with journal.operation(path, resume=True, scope=scope) as (_db, resumed):
+        assert resumed["permit_id"] == "permit-winner"
+        assert resumed["sent"] == 1
+
+
 def test_server_expired_grant_remints_within_cap_before_dispatch(
     monkeypatch, tmp_path, local_echo
 ):

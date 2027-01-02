@@ -342,7 +342,12 @@ def _run(client, transport, permit_request, arguments, db, plan):
         # window is expired (with skew), over the hosted demo TTL cap, or
         # missing. Keep the tool request key so a resume never double-dispatches.
         if permit_window_needs_refresh(expiry):
-            permit_key, expires_at = refresh_permit_request(db, idempotency_key)
+            permit_key, expires_at = refresh_permit_request(
+                db,
+                idempotency_key,
+                expected_permit_id=permit_id,
+                expected_permit_key=permit_key,
+            )
             permit_id = None
         if permit_id is None:
             print(
@@ -375,7 +380,10 @@ def _run(client, transport, permit_request, arguments, db, plan):
                         )
                     reminted = True
                     permit_key, expires_at = refresh_permit_request(
-                        db, idempotency_key
+                        db,
+                        idempotency_key,
+                        expected_permit_id=None,
+                        expected_permit_key=permit_key,
                     )
                     permit_id = None
                     continue

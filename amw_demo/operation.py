@@ -62,18 +62,40 @@ def permit_scopes_allow(scopes: object, tool: str) -> bool:
 
 
 def refresh_permit_request(
-    db: sqlite3.Connection, request_key: str
+    db: sqlite3.Connection,
+    request_key: str,
+    *,
+    expected_permit_id: str | None = None,
+    expected_permit_key: str | None = None,
 ) -> tuple[str, str]:
-    """Mint metadata for a fresh within-cap permit. Keep the tool request key."""
+    """Mint metadata for a fresh within-cap permit. Keep the tool request key.
+
+    Compare-and-swap against the permit generation the caller observed so a
+    stale resume cannot clear a permit another process already claimed.
+    """
     if not valid_id(request_key):
+        raise OperationError("Invalid operation record.")
+    if expected_permit_id is not None and not valid_id(expected_permit_id):
+        raise OperationError("Invalid operation record.")
+    if expected_permit_key is not None and not valid_id(expected_permit_key):
         raise OperationError("Invalid operation record.")
     _ensure_columns(db)
     permit_key = str(uuid.uuid4())
     expires_at = _requested_expiry()
+    clauses = ["id=1", "sent=0", "request_key=?"]
+    params: list[object] = [permit_key, expires_at, request_key]
+    if expected_permit_key is not None:
+        clauses.append("permit_key=?")
+        params.append(expected_permit_key)
+    if expected_permit_id is None:
+        clauses.append("permit_id IS NULL")
+    else:
+        clauses.append("permit_id=?")
+        params.append(expected_permit_id)
     updated = db.execute(
         "UPDATE operation SET permit_key=?, expires_at=?, permit_id=NULL,"
-        " permit_scopes=NULL WHERE id=1 AND sent=0 AND request_key=?",
-        (permit_key, expires_at, request_key),
+        f" permit_scopes=NULL WHERE {' AND '.join(clauses)}",
+        params,
     )
     if updated.rowcount != 1:
         raise OperationError(
@@ -204,28 +226,40 @@ def claim_call(
             raise OperationError("Permit creation returned no valid scopes.")
         granted_scopes = json.dumps(scopes)
     # Compare-and-swap on the permit_id we observed, and refuse if already sent.
-    if expected_permit_id is None:
+    # Persist permit_id and sent=1 in one commit so a concurrent refresh cannot
+    # land between those writes and clear the claimed permit.
+    started = False
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+        started = True
+    try:
+        if expected_permit_id is None:
+            updated = db.execute(
+                "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
+                " permit_scopes=COALESCE(?, permit_scopes)"
+                " WHERE id=1 AND sent=0 AND permit_id IS NULL",
+                (permit_id, granted_expiry, granted_scopes),
+            )
+        else:
+            updated = db.execute(
+                "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
+                " permit_scopes=COALESCE(?, permit_scopes)"
+                " WHERE id=1 AND sent=0 AND permit_id=?",
+                (permit_id, granted_expiry, granted_scopes, expected_permit_id),
+            )
+        if updated.rowcount != 1:
+            raise OperationError("Another process already claimed this call.")
         updated = db.execute(
-            "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
-            " permit_scopes=COALESCE(?, permit_scopes)"
-            " WHERE id=1 AND sent=0 AND permit_id IS NULL",
-            (permit_id, granted_expiry, granted_scopes),
+            "UPDATE operation SET sent=1 WHERE id=1 AND sent=0 AND permit_id=?",
+            (permit_id,),
         )
-    else:
-        updated = db.execute(
-            "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
-            " permit_scopes=COALESCE(?, permit_scopes)"
-            " WHERE id=1 AND sent=0 AND permit_id=?",
-            (permit_id, granted_expiry, granted_scopes, expected_permit_id),
-        )
-    if updated.rowcount != 1:
-        raise OperationError("Another process already claimed this call.")
-    db.commit()
-    # Concurrent resumes can race between these two commits. Only one may send.
-    updated = db.execute("UPDATE operation SET sent=1 WHERE id=1 AND sent=0")
-    if updated.rowcount != 1:
-        raise OperationError("Another process already claimed this call.")
-    db.commit()
+        if updated.rowcount != 1:
+            raise OperationError("Another process already claimed this call.")
+        db.commit()
+    except Exception:
+        if started or db.in_transaction:
+            db.rollback()
+        raise
 
 
 def save_receipt(db: sqlite3.Connection, receipt_id: str) -> None:
