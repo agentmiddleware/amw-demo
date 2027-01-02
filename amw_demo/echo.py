@@ -360,10 +360,14 @@ def _run(client, transport, permit_request, arguments, db, plan):
             if not isinstance(granted_scopes, list):
                 granted_scopes = None
             claim_call(
-                db, permit_id, expires_at=expires_at, scopes=granted_scopes
+                db,
+                permit_id,
+                expected_permit_id=None,
+                expires_at=expires_at,
+                scopes=granted_scopes,
             )
         else:
-            claim_call(db, permit_id)
+            claim_call(db, permit_id, expected_permit_id=permit_id)
         print(f"   Permit {permit_id} issued, expires {expires_at}.")
 
         expected = _expected_claims(wallet_id, permit_id, arguments)

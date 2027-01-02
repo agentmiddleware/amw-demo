@@ -166,12 +166,20 @@ def claim_call(
     db: sqlite3.Connection,
     permit_id: str,
     *,
+    expected_permit_id: str | None = None,
     expires_at: str | None = None,
     scopes: list | None = None,
 ) -> None:
-    """A crash after this commit requires receipt lookup, even before socket I/O."""
+    """A crash after this commit requires receipt lookup, even before socket I/O.
+
+    expected_permit_id is the permit_id value read before minting or reclaiming
+    (None when the row still has a NULL permit_id). The first update is a
+    compare-and-swap so a stale concurrent process cannot overwrite the winner.
+    """
     if not valid_id(permit_id):
         raise OperationError("Permit creation returned no valid permit_id.")
+    if expected_permit_id is not None and not valid_id(expected_permit_id):
+        raise OperationError("Invalid operation record.")
     _ensure_columns(db)
     granted_expiry = expires_at
     if granted_expiry is not None:
@@ -184,11 +192,23 @@ def claim_call(
         if not isinstance(scopes, list) or not all(isinstance(item, str) for item in scopes):
             raise OperationError("Permit creation returned no valid scopes.")
         granted_scopes = json.dumps(scopes)
-    db.execute(
-        "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
-        " permit_scopes=COALESCE(?, permit_scopes) WHERE id=1",
-        (permit_id, granted_expiry, granted_scopes),
-    )
+    # Compare-and-swap on the permit_id we observed, and refuse if already sent.
+    if expected_permit_id is None:
+        updated = db.execute(
+            "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
+            " permit_scopes=COALESCE(?, permit_scopes)"
+            " WHERE id=1 AND sent=0 AND permit_id IS NULL",
+            (permit_id, granted_expiry, granted_scopes),
+        )
+    else:
+        updated = db.execute(
+            "UPDATE operation SET permit_id=?, expires_at=COALESCE(?, expires_at),"
+            " permit_scopes=COALESCE(?, permit_scopes)"
+            " WHERE id=1 AND sent=0 AND permit_id=?",
+            (permit_id, granted_expiry, granted_scopes, expected_permit_id),
+        )
+    if updated.rowcount != 1:
+        raise OperationError("Another process already claimed this call.")
     db.commit()
     # Concurrent resumes can race between these two commits. Only one may send.
     updated = db.execute("UPDATE operation SET sent=1 WHERE id=1 AND sent=0")

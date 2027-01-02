@@ -9,6 +9,8 @@ import os
 import sqlite3
 import uuid
 
+import pytest
+
 from tests.test_examples import ScriptServer, _demo_env, _plan, _recorded_routes
 
 DEMO_CAP_SECONDS = 120
@@ -161,3 +163,56 @@ def test_resume_expired_fifteen_minute_plan_remints_keeping_request_key(
         assert saved["sent"] == 1
         assert saved["receipt_id"] == local_echo["portable"]["receipt_id"]
         assert saved["permit_id"] == local_echo["permit"]["response"]["permit_id"]
+
+
+def test_stale_claim_call_cannot_overwrite_winner_permit_id(tmp_path):
+    """Two processes: the loser must not replace the winner's saved permit_id."""
+    from amw_demo import operation as journal
+    from amw_demo.operation import OperationError, claim_call
+
+    path = tmp_path / "race.db"
+    scope = {
+        "version": 1,
+        "url": "http://127.0.0.1/test",
+        "transport": "mcp",
+        "arguments": {"message": "race"},
+    }
+    granted_expiry = (
+        datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=45)
+    ).isoformat()
+    scopes = ["tool:partner.echo:invoke", "billing:charge"]
+
+    with journal.operation(path, resume=False, scope=scope) as (db, plan):
+        assert plan["permit_id"] is None and not plan["sent"]
+        claim_call(
+            db,
+            "permit-winner",
+            expected_permit_id=None,
+            expires_at=granted_expiry,
+            scopes=scopes,
+        )
+
+    winner = _plan(path)
+    assert winner["permit_id"] == "permit-winner"
+    assert winner["sent"] == 1
+
+    # Stale process still believes permit_id is NULL and tries to claim its own mint.
+    stale = sqlite3.connect(path)
+    try:
+        with pytest.raises(OperationError, match="already claimed"):
+            claim_call(
+                stale,
+                "permit-stale",
+                expected_permit_id=None,
+                expires_at=granted_expiry,
+                scopes=scopes,
+            )
+        row = stale.execute(
+            "SELECT permit_id, sent FROM operation WHERE id=1"
+        ).fetchone()
+        # Winner's permit must remain; a blind overwrite breaks receipt recovery.
+        assert row[0] == "permit-winner"
+        assert row[1] == 1
+    finally:
+        stale.close()
