@@ -29,6 +29,16 @@ If the command is missing, stop and check your environment. Older copies
 of `examples/permit_echo_retry.py` can start a new call even when passed
 `--help` or `--resume`. Never use an old script to check the version.
 
+If this environment already has the previous distribution installed,
+remove it before installing `amw-demo-echo`. Installing the new name
+does not replace `amw-demo`. Uninstalling `amw-demo` afterward can
+remove the shared `amw_demo` files and console scripts.
+
+```bash
+python -m pip uninstall amw-demo
+python -m pip install amw-demo-echo
+```
+
 No key needed, verify the published receipt:
 
 ```bash

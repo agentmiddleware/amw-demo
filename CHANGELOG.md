@@ -22,3 +22,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PyPI distribution name is now `amw-demo-echo`. The import package remains
   `amw_demo`, and the `amw-demo` / `amw-demo-echo` console scripts are unchanged.
+  Environments that still have `amw-demo` installed should uninstall it before
+  installing `amw-demo-echo`.
